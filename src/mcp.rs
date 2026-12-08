@@ -754,15 +754,23 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 }
             } else {
                 // Only the user's portal screenshots, never arbitrary files.
+                // Check the policy before touching the file, so refusals don't reveal whether
+                // a file exists.
                 let dir = cfg.shots.dir().canonicalize().unwrap_or_default();
-                let p = std::path::Path::new(source).canonicalize().map_err(|e| e.to_string());
-                match p {
-                    Ok(p) if p.starts_with(&dir) && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("portal_")) => match image::open(&p) {
+                let refuse = || fail("source must be \"frame\" or a portal screenshot from recent_captures");
+                let raw = std::path::Path::new(source);
+                let named_ok = raw.file_name().is_some_and(|n| n.to_string_lossy().starts_with("portal_"));
+                let parent_ok = raw.parent().and_then(|p| p.canonicalize().ok()).is_some_and(|p| p == dir);
+                if !named_ok || !parent_ok {
+                    return refuse();
+                }
+                match raw.canonicalize() {
+                    Ok(p) if p.starts_with(&dir) => match image::open(&p) {
                         Ok(i) => i.to_rgba8(),
                         Err(e) => return fail(format!("can't open {}: {e}", p.display())),
                     },
-                    Ok(_) => return fail("source must be \"frame\" or a portal screenshot from recent_captures"),
-                    Err(e) => return fail(format!("can't find {source}: {e}")),
+                    Ok(_) => return refuse(),
+                    Err(_) => return fail("no such screenshot"),
                 }
             };
             if source == "frame" && args.get("show").and_then(Value::as_bool).unwrap_or(false) {

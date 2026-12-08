@@ -9,6 +9,8 @@ pub struct Line {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// The engine's confidence, 0–1 (1 where the engine doesn't say).
+    pub conf: f32,
 }
 
 /// Recognise text in an RGBA image. `Err` means OCR is unavailable or failed.
@@ -128,6 +130,7 @@ mod imp {
                     let cands = obs.topCandidates(1);
                     let Some(best) = cands.iter().next() else { continue };
                     let text = best.string().to_string();
+                    let conf = best.confidence();
                     // Vision boxes are normalised with a bottom-left origin.
                     let b = obs.boundingBox();
                     out.push(Line {
@@ -136,6 +139,7 @@ mod imp {
                         y: ((1.0 - b.origin.y - b.size.height) * h as f64) as f32,
                         w: (b.size.width * w as f64) as f32,
                         h: (b.size.height * h as f64) as f32,
+                        conf,
                     });
                 }
             }
@@ -195,7 +199,7 @@ mod imp {
                 y1 = y1.max(r.Y + r.Height);
             }
             if x1 > x0 {
-                out.push(Line { text, x: x0 / k, y: y0 / k, w: (x1 - x0) / k, h: (y1 - y0) / k });
+                out.push(Line { text, x: x0 / k, y: y0 / k, w: (x1 - x0) / k, h: (y1 - y0) / k, conf: 1.0 });
             }
         }
         Ok(out)

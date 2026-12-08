@@ -269,7 +269,15 @@ pub fn redact_secrets(img: &mut RgbaImage, cfg: &crate::config::Config, det: &pr
     let mut hidden = 0;
     let mut out = Vec::with_capacity(lines.len());
     let width = img.width() as f32;
-    let secret: Vec<bool> = lines.iter().map(|l| det.is_secret(&l.text)).collect();
+    // Fail closed on text OCR couldn't read well: a long unbroken run read with low
+    // confidence may be a key the model can still read in the image.
+    let unsure = |l: &ocr::Line| {
+        l.conf < 0.9
+            && l.text.split_whitespace().any(|w| {
+                w.chars().count() >= 12 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().filter(|c| c.is_alphabetic()).count() >= 4
+            })
+    };
+    let secret: Vec<bool> = lines.iter().map(|l| det.is_secret(&l.text) || unsure(l)).collect();
     // Anything to the right of a secret on the same row is blacked out in the image too,
     // so keep the text output consistent with it.
     let covered: Vec<bool> = lines.iter().enumerate().map(|(i, l)| {

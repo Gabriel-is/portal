@@ -108,9 +108,18 @@ fn high_entropy(t: &str) -> bool {
         if t.split('/').all(|seg| seg.chars().count() < 20) {
             return false;
         }
+        // name-hash folders (portal-ef66df6d61010fad) are build output, not keys.
+        if !t.contains('=') {
+            return t.split('/').any(|seg| seg.split('-').any(random_run));
+        }
     }
     // Git commit hashes and UUIDs are everywhere on developer screens.
     if t.len() == 40 && is_hex(t) || is_uuid(t) {
+        return false;
+    }
+    // Hyphenated names made of short lowercase words (aarch64-unknown-linux-gnu) are not keys.
+    let parts: Vec<&str> = t.split(['-', '_']).collect();
+    if parts.len() >= 3 && parts.iter().all(|p| p.len() <= 10 && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())) {
         return false;
     }
     random_run(t)
@@ -326,6 +335,9 @@ mod tests {
             "S=/private/tmp/claude-501/-Users-someone-code/a397cd53-de9d-42fa-bc3c-fc92cc243311/scratchpad; R=$(python3 -c x)",
             "call 555 123 4567 or 1234 5678 9012",
             "docs.rs/eframe/latest/eframe/struct.NativeOptions.html",
+            "cargo build --target x86_64-apple-darwin and aarch64-unknown-linux-gnu",
+            "target/release/build/portal-ef66df6d61010fad/out",
+            "ScreenCaptureKit VNRecognizeTextRequest CGPreflightScreenCaptureAccess",
         ] {
             assert!(!d().is_secret(s), "false positive: {s}");
         }
