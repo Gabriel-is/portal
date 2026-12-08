@@ -76,6 +76,16 @@ Fix, in two parts:
 
 Platform notes: macOS can capture covered windows but not minimized ones or ones on another Space (the picker says so). Windows uses Windows Graphics Capture per window; Windows 11 can hide its yellow capture border, Windows 10 can't.
 
+## 1c. Smart watching: capture on activity, not on a clock (next round)
+
+Today portal checks the frame several times a second and keeps a frame only when it visibly changed, so a still screen already costs no tokens. This goes further: portal only does work when something happens, and the user picks what counts.
+- **Triggers** (any mix): mouse click in the frame · typing in the frame · scrolling · motion above a threshold (how much of the frame changed, e.g. 2% / 10% / 30%) · a new window or app coming into the frame or gaining focus · text appearing (OCR match) · the agent asking.
+- **Modes:** *Continuous* (today) · *On activity* (default once built: idle checks drop to about once a second with no OCR; a trigger captures right away, then follows the action briefly and settles) · *On click only* (one frame per click, ShareX-style, a bit after the click so the result is visible).
+- **Settle and dedupe:** after a burst (typing, scrolling, an animation) keep the first and the settled frame, not every in-between; never store a frame that's nearly identical to the last one (perceptual hash, not just a thumbnail diff); a blank or uniform frame is never sent (it says why instead, e.g. permission or a locked screen).
+- **Idle means idle:** no OCR and no encoding while nothing happens, for battery and CPU; the indicator shows "watching · idle" vs "capturing".
+- Settings in `capture.mode`, `capture.triggers`, `capture.motion_threshold`, `capture.settle_ms`; agents can read them, and set them with the user's OK when a change captures more.
+- Input events for orchestrators get the trigger too (`click`, `typing`, `app_switch`), so "what did I just do" is answerable without a screenshot at all.
+
 ## 2. Frame placement
 - Snap to a window (pick a window; the frame follows it as it moves and resizes; xcap window bounds).
 - Never draw outside the screen or over the app's content: when a framed app touches a display edge (or fills the screen), the frame moves inside and becomes a thin inset line or corner brackets on the app's own edge, and the title bar becomes a small floating pill, so the recording is obvious without covering anything in the app. Same rule for scribe-style app frames (section 4d).
