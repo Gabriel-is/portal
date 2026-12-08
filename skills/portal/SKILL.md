@@ -26,6 +26,8 @@ portal is an overlay window the user places over part of their screen. While it'
 | `usage` | Estimated tokens sent, the budget, and the cost per frame. |
 | `get_config` / `set_config` | Read or change settings (JSON merge patch). |
 | `status` | Is it capturing, where, any errors. |
+| `save_frame` | Save the current (filtered) frame to the user's screenshot folder; returns the path. Only while capturing. |
+| `recent_captures` | Paths of the user's latest screenshots, newest first. Paths only: open one with your own tools only if the user asks. |
 
 ## Dig deeper than pixels
 
@@ -61,9 +63,15 @@ Walk through these one at a time. Ask before each change, and show the setting y
    - `frame.border_width` (2–12), `frame.intensity` (0.6–1.0), `frame.effect` (`none`, `glow` or `pulse`), `frame.glass`.
    - `ui.theme` (`dark` or `light`), `ui.check_updates`.
    The watching indicator has floors (width ≥ 2, intensity ≥ 0.6) so it can't be hidden. Don't try to work around them.
-5. **Capture.** `capture.fps` (default 4) and `capture.keep_seconds` (how far back `recent` can go, default 120). Frames are kept in memory only and never written to disk. Pausing drops them.
-6. **Local or other models.** portal works with any MCP client. HTTP clients connect to `http://127.0.0.1:7878/mcp`. Stdio-only clients run `portal stdio`. Text-only models should use `format: "text"`.
-7. **Remote machines.** portal runs on the machine whose screen is shared. To reach it from an SSH session elsewhere, forward the port: `ssh -R 7878:127.0.0.1:7878 <host>`.
+5. **Screenshots** (the user's own quick captures, like ShareX). Alt+Enter freezes the screen under the mouse; the user drags a box, and portal saves it and copies the image. Ctrl+Alt+Enter does the same but copies just the file path. Settings:
+   - `shots.folder` (default `~/Pictures/portal`), `shots.format` (`png` or `jpg`).
+   - `shots.expire_days`: delete portal's own screenshots (files named `portal_…`) after N days; 0 keeps them.
+   - `shots.redact` (on): hide secrets and blocked apps in screenshots too. Turning it off needs the user's OK.
+   - `shots.region_hotkey`, `shots.region_path_hotkey`: same format as the other shortcuts.
+   If the user says "look at my last screenshot", call `recent_captures` and read the newest path.
+6. **Capture.** `capture.fps` (default 4) and `capture.keep_seconds` (how far back `recent` can go, default 120). Frames are kept in memory only and never written to disk. Pausing drops them.
+7. **Local or other models.** portal works with any MCP client. HTTP clients connect to `http://127.0.0.1:7878/mcp`. Stdio-only clients run `portal stdio`. Text-only models should use `format: "text"`.
+8. **Remote machines.** portal runs on the machine whose screen is shared. To reach it from an SSH session elsewhere, forward the port: `ssh -R 7878:127.0.0.1:7878 <host>`.
 
 Finish by having the user frame something harmless, then call `look` together so they see what you see. Show them a blacked-out secret if they have a test one handy.
 

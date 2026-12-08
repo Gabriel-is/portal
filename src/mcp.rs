@@ -220,6 +220,11 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"changes": {"type": "object"}}, "required": ["changes"]}},
         {"name": "pause", "description": "Stop capturing and drop all buffered frames. Only the user can start it again.",
          "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "save_frame", "description": "Save what's in the frame now (privacy-filtered, as you'd see it) to the user's screenshot folder and return the file path. Only while capturing.",
+         "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "recent_captures", "description": "Paths of the user's latest portal screenshots (Alt+Enter and friends), newest first, with age. Paths only; open a file with your own tools if the user wants you to.",
+         "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "description": "Default 10, max 50."}}},
+         "annotations": {"readOnlyHint": true}},
         {"name": "status", "description": "Whether portal is capturing, the region, buffered frames, and any capture error.",
          "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": true}}
     ])
@@ -616,6 +621,43 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 "redacting_secrets": cfg.privacy.redact_secrets,
                 "blocked_apps": cfg.privacy.blocked_apps,
             }).to_string())])
+        }
+        "save_frame" => {
+            if let Some(e) = not_watching(shared) {
+                return e;
+            }
+            let jpeg = match shared.frames.lock().unwrap().back() {
+                Some(f) => f.jpeg.clone(),
+                None => return fail("no frame yet; try again in a second"),
+            };
+            let img = match image::load_from_memory(&jpeg) {
+                Ok(i) => i.to_rgba8(),
+                Err(e) => return fail(format!("couldn't decode the frame: {e}")),
+            };
+            match crate::snip::save(&img, &cfg) {
+                Ok(path) => {
+                    shared.captures.lock().unwrap().push(path.clone());
+                    shared.toast(format!("Agent saved {}", path.file_name().unwrap_or_default().to_string_lossy()));
+                    ok(vec![text(path.display().to_string())])
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "recent_captures" => {
+            let limit = num(args, "limit", 10.0, 50.0).max(1.0) as usize;
+            let dir = cfg.shots.dir();
+            let mut list: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(&dir)
+                .map(|rd| rd.flatten()
+                    .filter(|e| { let n = e.file_name().to_string_lossy().into_owned(); n.starts_with("portal_") && (n.ends_with(".png") || n.ends_with(".jpg")) })
+                    .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+                    .collect())
+                .unwrap_or_default();
+            list.sort_by(|a, b| b.0.cmp(&a.0));
+            let items: Vec<Value> = list.into_iter().take(limit).map(|(t, p)| json!({
+                "path": p.display().to_string(),
+                "age_seconds": t.elapsed().map(|d| d.as_secs()).unwrap_or(0),
+            })).collect();
+            ok(vec![text(json!({"folder": dir.display().to_string(), "expire_days": cfg.shots.expire_days, "captures": items}).to_string())])
         }
         other => fail(format!("unknown tool: {other}")),
     }

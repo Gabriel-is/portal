@@ -38,7 +38,16 @@ fn hover(shared: Arc<Shared>) {
 }
 
 fn run(shared: Arc<Shared>) {
+    let mut last_sweep: Option<Instant> = None;
     loop {
+        if last_sweep.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
+            let c = shared.cfg();
+            let n = crate::snip::sweep(&c.shots.dir(), c.shots.expire_days);
+            if n > 0 {
+                eprintln!("portal: removed {n} expired capture(s)");
+            }
+            last_sweep = Some(Instant::now());
+        }
         let tick = Instant::now();
         let cfg = shared.cfg();
         let region = *shared.region.lock().unwrap();

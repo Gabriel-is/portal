@@ -95,6 +95,12 @@ pub struct Shared {
     pub next_id: AtomicU64,
     pub egui_ctx: OnceLock<eframe::egui::Context>,
     pub visible_toggle_requested: AtomicBool,
+    /// A region screenshot was requested: Some(copy_path_instead_of_image).
+    pub snip_requested: Mutex<Option<bool>>,
+    /// Short-lived message in the title bar.
+    pub toast: Mutex<Option<(String, Instant)>>,
+    /// Screenshots saved this session, oldest first.
+    pub captures: Mutex<Vec<std::path::PathBuf>>,
     pub port: u16,
     pub usage: Mutex<Usage>,
     pub last_seen: Mutex<Option<Instant>>,
@@ -120,6 +126,9 @@ impl Shared {
             next_id: AtomicU64::new(1),
             egui_ctx: OnceLock::new(),
             visible_toggle_requested: AtomicBool::new(false),
+            snip_requested: Mutex::new(None),
+            toast: Mutex::new(None),
+            captures: Mutex::new(vec![]),
             port,
             usage: Mutex::new(Usage { since: Some(SystemTime::now()), ..Default::default() }),
             last_seen: Mutex::new(None),
@@ -140,6 +149,11 @@ impl Shared {
             eprintln!("portal: could not save settings: {e}");
         }
         *self.config.write().unwrap() = c;
+        self.repaint();
+    }
+
+    pub fn toast(&self, msg: impl Into<String>) {
+        *self.toast.lock().unwrap() = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
         self.repaint();
     }
 

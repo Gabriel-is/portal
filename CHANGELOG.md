@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- **Screenshots.** Alt+Enter freezes the screen; drag a box and it's saved and copied. Ctrl+Alt+Enter copies just the file path instead.
+- **Your folder, your rules.** Pick the folder, PNG or JPG, the shortcuts, and how many days to keep screenshots. Only portal's own files are ever deleted.
+- **Private by default.** Screenshots hide secrets and blocked apps, like the live frame does.
+- **Agents can find them.** Ask "look at my last screenshot" and your agent gets the path.
+
 ## 0.3.0
 
 - **Your own shortcuts.** Set the Watch/Pause and Show/Hide hotkeys in Settings: click a shortcut and press the keys you want.

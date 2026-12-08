@@ -7,6 +7,7 @@ mod mcp;
 mod ocr;
 mod panel;
 mod privacy;
+mod snip;
 mod state;
 mod stdio;
 mod theme;
@@ -168,7 +169,7 @@ fn main() -> eframe::Result {
                 shared.watching.store(false, Ordering::Relaxed);
             }
             let hotkeys = hotkeys::Hotkeys::new(&shared);
-            Ok(Box::new(App { shared, hotkeys, passthrough: None, panel, theme: None, hidden: false, glass: None }))
+            Ok(Box::new(App { shared, hotkeys, passthrough: None, panel, theme: None, hidden: false, glass: None, snip: None }))
         }),
     )
 }
@@ -183,6 +184,7 @@ struct App {
     hidden: bool,
     /// Whether the glass backdrop is currently applied.
     glass: Option<bool>,
+    snip: Option<snip::Snip>,
 }
 
 impl App {
@@ -229,7 +231,7 @@ impl eframe::App for App {
         let sh = self.shared.clone();
         let cfg = sh.cfg();
         if let Some(h) = self.hotkeys.as_mut() {
-            h.sync(&cfg.hotkeys);
+            h.sync(&cfg.hotkeys, &cfg.shots);
         }
         if self.theme.as_deref() != Some(cfg.ui.theme.as_str()) {
             theme::apply(ctx, &theme::get(&cfg.ui.theme));
@@ -245,6 +247,14 @@ impl eframe::App for App {
                 self.panel.open = None;
             }
             self.set_watching(on);
+        }
+        if let Some(copy_path) = sh.snip_requested.lock().unwrap().take() {
+            if self.snip.is_none() {
+                match snip::Snip::begin(copy_path) {
+                    Ok(s) => self.snip = Some(s),
+                    Err(e) => sh.toast(e),
+                }
+            }
         }
         if sh.visible_toggle_requested.swap(false, Ordering::Relaxed) {
             self.hidden = !self.hidden;
@@ -496,8 +506,11 @@ impl eframe::App for App {
         let caption = sh.overlay.lock().unwrap().caption.as_ref().map(|(t, _)| t.clone());
         let err = sh.last_error.lock().unwrap().clone();
         let tokens = sh.usage.lock().unwrap().total();
+        let toast = sh.toast.lock().unwrap().clone().filter(|(_, until)| *until > std::time::Instant::now()).map(|(m, _)| m);
         let (label, color) = if let Some(p) = &pending {
             (format!("Agent wants to {p}"), t.text)
+        } else if let Some(m) = &toast {
+            (m.clone(), t.text)
         } else if let Some(c) = &caption {
             (format!("Agent: {c}"), t.agent)
         } else if let update::Status::Installing(m) = &update {
@@ -518,6 +531,19 @@ impl eframe::App for App {
             color,
         );
 
+        if let Some(s) = self.snip.as_mut() {
+            match s.show(&ctx, t.accent) {
+                Some(snip::Outcome::Done(r)) => {
+                    let s = self.snip.take().unwrap();
+                    match s.finish(r, &sh, &ctx) {
+                        Ok(m) => sh.toast(m),
+                        Err(e) => sh.toast(e),
+                    }
+                }
+                Some(snip::Outcome::Cancel) => self.snip = None,
+                None => {}
+            }
+        }
         if self.panel.open.is_some() {
             let errs = self.hotkeys.as_ref().map(|h| h.errors.clone()).unwrap_or_default();
             self.panel.show(ui, cap.shrink(8.0), &sh, &t, &errs);
@@ -552,7 +578,7 @@ impl eframe::App for App {
             }
         }
 
-        if caption.is_some() || !markers.is_empty() || seen || pending.is_some() || matches!(update, update::Status::Installing(_)) {
+        if caption.is_some() || !markers.is_empty() || seen || pending.is_some() || matches!(update, update::Status::Installing(_)) || toast.is_some() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }

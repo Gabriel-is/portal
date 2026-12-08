@@ -12,12 +12,14 @@ use std::sync::{Arc, Mutex};
 enum Action {
     ToggleWatch,
     ToggleVisible,
+    Region,
+    RegionPath,
 }
 
 pub struct Hotkeys {
     manager: GlobalHotKeyManager,
     active: Vec<HotKey>,
-    applied: Option<config::Hotkeys>,
+    applied: Option<(config::Hotkeys, String, String)>,
     map: Arc<Mutex<HashMap<u32, Action>>>,
     /// Problems from the last registration, shown in settings.
     pub errors: Vec<String>,
@@ -36,6 +38,8 @@ impl Hotkeys {
             match m.lock().unwrap().get(&ev.id).copied() {
                 Some(Action::ToggleWatch) => s.toggle_requested.store(true, Ordering::Relaxed),
                 Some(Action::ToggleVisible) => s.visible_toggle_requested.store(true, Ordering::Relaxed),
+                Some(Action::Region) => *s.snip_requested.lock().unwrap() = Some(false),
+                Some(Action::RegionPath) => *s.snip_requested.lock().unwrap() = Some(true),
                 None => return,
             }
             s.repaint();
@@ -44,8 +48,9 @@ impl Hotkeys {
     }
 
     /// Register the configured shortcuts if they changed. Main thread only.
-    pub fn sync(&mut self, want: &config::Hotkeys) {
-        if self.applied.as_ref() == Some(want) {
+    pub fn sync(&mut self, want: &config::Hotkeys, shots: &config::Shots) {
+        let key = (want.clone(), shots.region_hotkey.clone(), shots.region_path_hotkey.clone());
+        if self.applied.as_ref() == Some(&key) {
             return;
         }
         for hk in self.active.drain(..) {
@@ -57,6 +62,8 @@ impl Hotkeys {
         for (spec, action, name) in [
             (&want.toggle_watch, Action::ToggleWatch, "Watch / pause"),
             (&want.toggle_visible, Action::ToggleVisible, "Show / hide"),
+            (&shots.region_hotkey, Action::Region, "Region screenshot"),
+            (&shots.region_path_hotkey, Action::RegionPath, "Region screenshot, copy path"),
         ] {
             if spec.is_empty() {
                 continue;
@@ -75,6 +82,6 @@ impl Hotkeys {
         for e in &self.errors {
             eprintln!("portal: hotkey {e}");
         }
-        self.applied = Some(want.clone());
+        self.applied = Some(key);
     }
 }

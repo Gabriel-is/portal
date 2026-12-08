@@ -42,8 +42,20 @@ While watching, the frame is red and clicks pass through the inside to your apps
 | `usage` | estimated tokens sent, the budget, and the cost per frame |
 | `get_config`, `set_config` | read and change settings |
 | `pause`, `status` | |
+| `save_frame` | save the current filtered frame to your screenshot folder |
+| `recent_captures` | paths of your latest screenshots |
 
 It also provides the `setup` and `watch` prompts (slash commands in Claude Code), the `portal://skill` and `portal://config` resources, and server instructions that every MCP client receives on connect. `portal skill` prints the full skill.
+
+## Screenshots
+
+portal also replaces a basic screenshot tool:
+
+- **Alt+Enter**: the screen under the mouse freezes. Drag a box. portal saves it to `~/Pictures/portal` and copies the image.
+- **Ctrl+Alt+Enter**: the same, but copies only the file path, ready to paste into a terminal or chat.
+- Esc or right-click cancels.
+
+Screenshots go through the same privacy filter as frames (turn that off in Settings if you want raw shots). Set the folder, PNG or JPG, the shortcuts, and an expiry in days; expiry only ever deletes files named `portal_…`.
 
 ## Privacy
 

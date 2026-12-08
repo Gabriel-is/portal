@@ -12,6 +12,50 @@ pub struct Config {
     pub hotkeys: Hotkeys,
     pub ui: Ui,
     pub frame: FrameStyle,
+    pub shots: Shots,
+}
+
+/// Screenshots you take yourself (the ShareX-style hotkeys) and ones an agent asks for.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Shots {
+    /// Folder for saved captures. "~" means your home folder.
+    pub folder: String,
+    /// "png" or "jpg".
+    pub format: String,
+    /// Delete portal's own captures older than this many days. 0 keeps them forever.
+    pub expire_days: u32,
+    /// Black out secrets and blocked apps in saved captures too.
+    pub redact: bool,
+    /// Region screenshot, then save and copy the image.
+    pub region_hotkey: String,
+    /// Region screenshot, then save and copy just the file path.
+    pub region_path_hotkey: String,
+}
+
+impl Default for Shots {
+    fn default() -> Self {
+        Self {
+            folder: if cfg!(windows) { "~/Pictures/portal".into() } else { "~/Pictures/portal".into() },
+            format: "png".into(),
+            expire_days: 0,
+            redact: true,
+            region_hotkey: "Alt+Enter".into(),
+            region_path_hotkey: "Ctrl+Alt+Enter".into(),
+        }
+    }
+}
+
+impl Shots {
+    pub fn dir(&self) -> PathBuf {
+        match self.folder.strip_prefix('~') {
+            Some(rest) => {
+                let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
+                PathBuf::from(home).join(rest.trim_start_matches(['/', '\\']))
+            }
+            None => PathBuf::from(&self.folder),
+        }
+    }
 }
 
 /// How the frame looks in each mode. The watching indicator can't be made invisible:
@@ -230,6 +274,12 @@ impl Config {
                 *c = def;
             }
         }
+        if self.shots.format != "jpg" {
+            self.shots.format = "png".into();
+        }
+        if self.shots.folder.trim().is_empty() {
+            self.shots.folder = Shots::default().folder;
+        }
         if self.ui.theme != "light" {
             self.ui.theme = "dark".into();
         }
@@ -270,6 +320,9 @@ impl Config {
         for x in removed(&a.extra_secret_patterns, &b.extra_secret_patterns) {
             out.push(format!("drop secret pattern {x}"));
         }
+        if self.shots.redact && !new.shots.redact {
+            out.push("save screenshots without redaction".into());
+        }
         if new.capture.keep_seconds > self.capture.keep_seconds {
             out.push(format!("keep frames {}s instead of {}s", new.capture.keep_seconds, self.capture.keep_seconds));
         }
@@ -290,7 +343,7 @@ pub fn merge(base: &Config, patch: &serde_json::Value) -> Result<Config, String>
     let mut v = serde_json::to_value(base).unwrap();
     merge_value(&mut v, patch);
     let mut c: Config = serde_json::from_value(v).map_err(|e| format!("invalid settings: {e}"))?;
-    for k in [&c.hotkeys.toggle_watch, &c.hotkeys.toggle_visible] {
+    for k in [&c.hotkeys.toggle_watch, &c.hotkeys.toggle_visible, &c.shots.region_hotkey, &c.shots.region_path_hotkey] {
         if !k.is_empty() {
             k.parse::<global_hotkey::hotkey::HotKey>().map_err(|e| format!("bad hotkey {k:?}: {e} (try e.g. \"Ctrl+Alt+Cmd+P\")"))?;
         }

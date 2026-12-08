@@ -20,11 +20,12 @@ pub enum Tab {
 #[derive(Default)]
 pub struct Panel {
     pub open: Option<Tab>,
-    /// Which shortcut is waiting for a key press (0 = watch, 1 = show/hide).
+    /// Which shortcut is waiting for a key press (index into KEYS).
     recording: Option<usize>,
     record_error: Option<String>,
     /// Text-field drafts for list settings, committed when focus leaves.
     drafts: Option<[String; 3]>,
+    folder_draft: Option<String>,
 }
 
 /// (version, items) newest first, parsed from CHANGELOG.md.
@@ -74,9 +75,20 @@ fn heading(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(s).strong().size(15.0));
 }
 
+const KEYS: [&str; 4] = ["Watch / pause", "Show / hide", "Screenshot a region", "Screenshot, copy the path"];
+
+fn key_mut(c: &mut Config, which: usize) -> &mut String {
+    match which {
+        0 => &mut c.hotkeys.toggle_watch,
+        1 => &mut c.hotkeys.toggle_visible,
+        2 => &mut c.shots.region_hotkey,
+        _ => &mut c.shots.region_path_hotkey,
+    }
+}
+
 fn key_label(cfg: &Config, which: usize) -> String {
-    let k = if which == 0 { &cfg.hotkeys.toggle_watch } else { &cfg.hotkeys.toggle_visible };
-    if k.is_empty() { "not set".into() } else { k.clone() }
+    let k = key_mut(&mut cfg.clone(), which).clone();
+    if k.is_empty() { "not set".into() } else { k }
 }
 
 impl Panel {
@@ -191,9 +203,9 @@ impl Panel {
 
         heading(ui, "Shortcuts");
         self.capture_key(ui, &mut c);
-        for (i, name) in [(0, "Watch / pause"), (1, "Show / hide")] {
+        for (i, name) in KEYS.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(name);
+                ui.label(*name);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Clear").clicked() {
                         set_key(&mut c, i, String::new());
@@ -208,6 +220,9 @@ impl Panel {
         }
         if ui.small_button("Reset shortcuts").clicked() {
             c.hotkeys = config::Hotkeys::default();
+            let d = config::Shots::default();
+            c.shots.region_hotkey = d.region_hotkey;
+            c.shots.region_path_hotkey = d.region_path_hotkey;
         }
         for e in self.record_error.iter().chain(hotkey_errors) {
             ui.label(RichText::new(e).color(t.watch));
@@ -268,6 +283,31 @@ impl Panel {
         ui.add(egui::Slider::new(&mut c.capture.max_edge, 512..=2048).text("max image size (px)"));
         ui.add(egui::Slider::new(&mut c.capture.keep_seconds, 10..=600).text("keep frames (seconds, memory only)"));
         ui.checkbox(&mut c.capture.grayscale, "Grayscale (fewer bytes)");
+
+        heading(ui, "Screenshots");
+        ui.horizontal(|ui| {
+            ui.label("Save to");
+            let draft = self.folder_draft.get_or_insert_with(|| old.shots.folder.clone());
+            if ui.add(egui::TextEdit::singleline(draft).desired_width(f32::INFINITY)).lost_focus() && !draft.trim().is_empty() {
+                c.shots.folder = draft.trim().to_string();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Format");
+            ui.selectable_value(&mut c.shots.format, "png".to_string(), "PNG");
+            ui.selectable_value(&mut c.shots.format, "jpg".to_string(), "JPG");
+        });
+        ui.add(egui::Slider::new(&mut c.shots.expire_days, 0..=90).text("delete after (days, 0 keeps forever)"));
+        ui.checkbox(&mut c.shots.redact, "Hide secrets and blocked apps in screenshots too");
+        ui.horizontal(|ui| {
+            if ui.button("Open folder").clicked() {
+                let dir = c.shots.dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+                let _ = std::process::Command::new(opener).arg(&dir).spawn();
+            }
+            ui.label(RichText::new("Only files named portal_… are ever deleted.").color(t.text_weak));
+        });
 
         heading(ui, "Look");
         ui.horizontal(|ui| {
@@ -336,6 +376,7 @@ impl Panel {
                 d.ui.seen_version = VERSION.into();
                 c = d;
                 self.drafts = None;
+                self.folder_draft = None;
             }
             ui.label(RichText::new(format!("portal {VERSION} · {}", config::path().display())).color(t.text_weak));
         });
@@ -376,10 +417,11 @@ impl Panel {
                 let spec = format!("{}+{}", parts.join("+"), key.name());
                 match spec.parse::<global_hotkey::hotkey::HotKey>() {
                     Ok(_) => {
-                        let other = if which == 0 { &c.hotkeys.toggle_visible } else { &c.hotkeys.toggle_watch };
-                        if other.eq_ignore_ascii_case(&spec) {
-                            set_key(c, 1 - which, String::new());
-                            self.record_error = Some(format!("{spec} moved from the other shortcut."));
+                        for o in (0..KEYS.len()).filter(|&o| o != which) {
+                            if key_mut(c, o).eq_ignore_ascii_case(&spec) {
+                                set_key(c, o, String::new());
+                                self.record_error = Some(format!("{spec} moved from “{}”.", KEYS[o]));
+                            }
                         }
                         set_key(c, which, spec);
                     }
@@ -393,11 +435,7 @@ impl Panel {
 }
 
 fn set_key(c: &mut Config, which: usize, spec: String) {
-    if which == 0 {
-        c.hotkeys.toggle_watch = spec;
-    } else {
-        c.hotkeys.toggle_visible = spec;
-    }
+    *key_mut(c, which) = spec;
 }
 
 fn split_list(s: &str, sep: char) -> Vec<String> {
