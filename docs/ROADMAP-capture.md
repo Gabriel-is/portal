@@ -1,4 +1,4 @@
-# Roadmap: capture suite (ShareX replacement)
+# Roadmap: capture suite (ShareX replacement) and ears (scribe)
 
 Goal: portal does everyday screenshot and recording work well enough to replace ShareX, and an agent can drive all of it. All of this must follow portal's existing rules:
 - every setting lives in `Config` and can be changed with `set_config`
@@ -47,6 +47,35 @@ Goal: portal does everyday screenshot and recording work well enough to replace 
 - Step states: pending, active (highlighted), pass, fail (shows the note), skip. A "Copy results" button puts a plain-text report on the clipboard.
 - Also `show_note {markdown, seconds?}` for one-off instructions; `clear_overlay`.
 - Overlays never cover the capture area and aren't captured.
+
+## 4c. Claude annotates screenshots
+
+- Tool `annotate {source: "frame" | "<path from recent_captures>", marks: [...], show?: bool}`. Marks: `box`, `arrow`, `circle`, `highlight`, `text`, `number` (numbered steps), `blur` (to hide something), in image pixel coordinates with optional colour and label.
+- Renders onto a copy (never the original), saves it as `portal_…_annotated.png` in the screenshot folder, returns the path; `show: true` also draws the same marks live on screen over the frame for a few seconds (extends today's `point`).
+- Respects privacy: annotating a frame uses the filtered frame; `blur` is extra hiding only.
+- Shares its drawing code with draw mode (section 3), so whatever Claude can draw, the user can draw and edit.
+
+## 4d. Ears: fold scribe into portal (eyes and ears)
+
+Bring scribe's meeting/ambient transcription into portal in Rust, so one app gives agents what's on screen and what's being said. Scribe (Python, Windows-only, ~1.8 MB of source) keeps running until portal reaches parity, then retires.
+
+What carries over from scribe:
+- Two tracks: your mic (labelled **Me**) and system audio (everyone else, Speaker 1/2/3). Teams/Zoom picking up the mic starts a recording; a hotkey records on demand; ambient mode records when people talk (VAD, pre-roll, stop after quiet, skip while the machine plays audio).
+- Work/personal profiles with their own folders; a recording is work unless tagged personal.
+- Live captions (small model, a few seconds behind) and a final transcript (bigger model) with named speakers, plus translation to English.
+- The recorded app's window gets a glowing frame and a docked recording pill with the app's icon.
+
+How portal does it:
+- Audio: `cpal` for the mic everywhere; system audio from ScreenCaptureKit on macOS (13+, and it can leave out blocked apps' sound) and WASAPI loopback on Windows. Mic-in-use detection: Core Audio process input on macOS 14+, audio sessions on Windows.
+- Transcription on the machine with `whisper-rs` (whisper.cpp; Metal on Apple Silicon, CPU elsewhere). Models download on first use, after the user agrees (size shown). Speaker separation for the other side comes later; v1 labels them "Others".
+- Footprint rule: audio stays in memory where it can, and any spooled audio is deleted once the transcript is written unless the user opts to keep it. Transcripts are markdown.
+- Privacy: the same secret scrubbing runs on transcripts; agents read personal-profile transcripts only, and work transcripts only if the user allows it in Settings (needs on-screen OK, like other loosening).
+- Indicator: an "ears" mode colour in `frame.*` and a listening pill in the title bar; nothing is recorded without it showing.
+- Agent tools: `listen {seconds}` (recent speech as text), `wait_for_speech {phrase?, timeout}`, `transcripts` (list), `read_transcript`, `say` already exists for replies on screen.
+- Consent: first use explains that recording calls may need everyone's consent where you live, and offers a one-line notice to paste into the meeting chat.
+- Migration: import scribe's settings and transcript library.
+
+Phases: (1) manual hotkey recording + local transcript + `listen`; (2) auto-record on app mic use + live captions; (3) ambient mode, profiles, speaker names, translation; (4) Windows parity and retire scribe.
 
 ## 5. Product polish toward a paid release ($5)
 - Signed and notarized macOS build (Apple Developer ID), signed Windows installer.
