@@ -369,18 +369,96 @@ impl eframe::App for App {
             t.popup.gamma_multiply(0.92)
         };
         painter.rect_filled(bar.shrink2(Vec2::new(0.0, 2.0)), 10.0, bar_bg);
-        painter.circle_filled(Pos2::new(bar.min.x + 14.0, bar.center().y), 5.0, if watching { t.watch } else { t.text_weak });
+        // Window controls where each platform puts them.
+        let mac = cfg!(target_os = "macos");
+        let mut text_x = bar.min.x + 12.0;
+        let mut right = bar.max.x - 4.0;
+        let mut win_action = None;
+        if mac {
+            // Traffic lights: close, minimize, zoom. Symbols appear when the pointer is over the group.
+            let group = Rect::from_min_size(Pos2::new(bar.min.x + 6.0, bar.min.y), Vec2::new(66.0, BAR));
+            let hot = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| group.contains(p));
+            for (i, (col, glyph)) in [(0xFF5F57u32, "x"), (0xFEBC2E, "-"), (0x28C840, "+")].into_iter().enumerate() {
+                let c = Pos2::new(bar.min.x + 18.0 + i as f32 * 20.0, bar.center().y);
+                let color = Color32::from_rgb((col >> 16) as u8, (col >> 8) as u8, col as u8);
+                let r = ui.interact(Rect::from_center_size(c, Vec2::splat(16.0)), ui.scope_id().with(("tl", i)), Sense::click());
+                painter.circle_filled(c, 6.5, color);
+                painter.circle_stroke(c, 6.5, Stroke::new(0.5, Color32::from_black_alpha(60)));
+                if hot {
+                    let g = Color32::from_black_alpha(150);
+                    let k = 3.0;
+                    match glyph {
+                        "x" => {
+                            painter.line_segment([c - Vec2::splat(k), c + Vec2::splat(k)], Stroke::new(1.2, g));
+                            painter.line_segment([c + Vec2::new(-k, k), c + Vec2::new(k, -k)], Stroke::new(1.2, g));
+                        }
+                        "-" => {
+                            painter.line_segment([c - Vec2::new(k + 0.5, 0.0), c + Vec2::new(k + 0.5, 0.0)], Stroke::new(1.4, g));
+                        }
+                        _ => {
+                            painter.line_segment([c - Vec2::new(k, 0.0), c + Vec2::new(k, 0.0)], Stroke::new(1.3, g));
+                            painter.line_segment([c - Vec2::new(0.0, k), c + Vec2::new(0.0, k)], Stroke::new(1.3, g));
+                        }
+                    }
+                }
+                if r.clicked() {
+                    win_action = Some(i);
+                }
+            }
+            text_x = bar.min.x + 84.0;
+        } else {
+            // Minimize, maximize, close on the right, Windows-style.
+            for (i, kind) in [2usize, 1, 0].into_iter().enumerate() {
+                let rr = Rect::from_min_max(Pos2::new(bar.max.x - 46.0 * (i as f32 + 1.0), bar.min.y), Pos2::new(bar.max.x - 46.0 * i as f32, bar.max.y));
+                let r = ui.interact(rr, ui.scope_id().with(("wc", kind)), Sense::click());
+                let fg = if r.hovered() && kind == 2 { Color32::WHITE } else { t.text };
+                if r.hovered() {
+                    painter.rect_filled(rr, 0.0, if kind == 2 { Color32::from_rgb(0xC4, 0x2B, 0x1C) } else { t.button_hover });
+                }
+                let c = rr.center();
+                let k = 5.0;
+                match kind {
+                    2 => {
+                        painter.line_segment([c - Vec2::splat(k), c + Vec2::splat(k)], Stroke::new(1.0, fg));
+                        painter.line_segment([c + Vec2::new(-k, k), c + Vec2::new(k, -k)], Stroke::new(1.0, fg));
+                    }
+                    1 => {
+                        painter.rect_stroke(Rect::from_center_size(c, Vec2::splat(2.0 * k)), 1.0, Stroke::new(1.0, fg), StrokeKind::Inside);
+                    }
+                    _ => {
+                        painter.line_segment([c - Vec2::new(k, 0.0), c + Vec2::new(k, 0.0)], Stroke::new(1.0, fg));
+                    }
+                }
+                if r.clicked() {
+                    // Same order as the traffic lights: 0 close, 1 minimize, 2 maximize.
+                    win_action = Some(match kind { 2 => 0, 0 => 1, _ => 2 });
+                }
+            }
+            right = bar.max.x - 46.0 * 3.0 - 4.0;
+        }
+        match win_action {
+            Some(0) => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Some(1) => {
+                // Out of sight means not watching.
+                self.set_watching(false);
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+            Some(2) => {
+                let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(!maxed));
+            }
+            _ => {}
+        }
+        painter.circle_filled(Pos2::new(text_x + 4.0, bar.center().y), 4.5, if watching { t.watch } else { t.text_weak });
+        let text_x = text_x + 16.0;
 
         // Buttons, right to left.
-        let mut x = bar.max.x - 4.0;
+        let mut x = right;
         let mut button = |ui: &mut egui::Ui, label: &str, w: f32| {
             x -= w;
             let r = Rect::from_min_size(Pos2::new(x, bar.min.y + 4.0), Vec2::new(w - 4.0, BAR - 8.0));
             ui.put(r, egui::Button::new(egui::RichText::new(label).size(14.0)).corner_radius(8.0)).clicked()
         };
-        if button(ui, "×", 30.0) {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
         if button(ui, if watching { "Pause" } else { "Watch" }, 76.0) {
             self.set_watching(!watching);
             if !watching {
@@ -431,9 +509,9 @@ impl eframe::App for App {
         } else {
             ("portal · paused".to_string(), t.text_weak)
         };
-        let clip = Rect::from_min_max(Pos2::new(bar.min.x + 26.0, bar.min.y), Pos2::new(x - 4.0, bar.max.y));
+        let clip = Rect::from_min_max(Pos2::new(text_x, bar.min.y), Pos2::new(x - 4.0, bar.max.y));
         painter.with_clip_rect(clip).text(
-            Pos2::new(bar.min.x + 26.0, bar.center().y),
+            Pos2::new(text_x, bar.center().y),
             Align2::LEFT_CENTER,
             label,
             FontId::proportional(14.5),
