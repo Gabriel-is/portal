@@ -37,6 +37,38 @@ fn hover(shared: Arc<Shared>) {
     }
 }
 
+/// Whether Screen Recording is allowed, without prompting.
+pub fn has_screen_access() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGPreflightScreenCaptureAccess() -> bool;
+        }
+        unsafe { CGPreflightScreenCaptureAccess() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+/// Open the Screen Recording pane of System Settings.
+pub fn open_screen_settings() {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").spawn();
+}
+
+/// Start a fresh copy of portal and quit this one (macOS applies new permissions at launch).
+pub fn relaunch() -> ! {
+    if let Ok(exe) = std::env::current_exe() {
+        let bundle = exe.ancestors().nth(3).filter(|p| p.extension().is_some_and(|e| e == "app"));
+        let _ = match bundle {
+            Some(b) if cfg!(target_os = "macos") => std::process::Command::new("open").arg("-n").arg(b).args(["--args", "--after-update"]).spawn(),
+            _ => std::process::Command::new(&exe).arg("--after-update").spawn(),
+        };
+    }
+    std::process::exit(0)
+}
+
 /// Whether the OS lets portal capture the screen. macOS returns blank frames (not an
 /// error) when Screen Recording isn't allowed, so ask it directly.
 pub fn screen_access() -> bool {
@@ -44,11 +76,10 @@ pub fn screen_access() -> bool {
     {
         #[link(name = "CoreGraphics", kind = "framework")]
         unsafe extern "C" {
-            fn CGPreflightScreenCaptureAccess() -> bool;
             fn CGRequestScreenCaptureAccess() -> bool;
         }
         static ASKED: std::sync::Once = std::sync::Once::new();
-        let ok = unsafe { CGPreflightScreenCaptureAccess() };
+        let ok = has_screen_access();
         if !ok {
             // Shows macOS's prompt (or adds portal to the list) the first time per launch.
             ASKED.call_once(|| unsafe {

@@ -26,6 +26,8 @@ pub struct Panel {
     /// Text-field drafts for list settings, committed when focus leaves.
     drafts: Option<[String; 3]>,
     folder_draft: Option<String>,
+    /// Last Screen Recording check (time, allowed).
+    access_checked: Option<(std::time::Instant, bool)>,
 }
 
 /// (version, items) newest first, parsed from CHANGELOG.md.
@@ -157,6 +159,42 @@ impl Panel {
         }
     }
 
+    /// Setup step for Screen Recording: a button to the right System Settings pane, and it
+    /// notices when the switch is on (rechecks every second).
+    fn permission_card(&mut self, ui: &mut Ui, t: &Theme) {
+        let now = std::time::Instant::now();
+        if self.access_checked.is_none_or(|(at, _)| now.duration_since(at).as_secs_f32() > 1.0) {
+            self.access_checked = Some((now, crate::capture::has_screen_access()));
+        }
+        let granted = self.access_checked.map(|(_, g)| g).unwrap_or(false);
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        card(ui, t, |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::hover());
+                let c = if granted { Color32::from_rgb(48, 209, 88) } else { t.agent };
+                ui.painter().circle_filled(egui::pos2(r.center().x, r.min.y + 10.0), 5.0, c);
+                ui.label(RichText::new("Screen Recording").strong());
+                ui.label(RichText::new(if granted { "allowed" } else { "needed" }).color(t.text_weak));
+            });
+            if granted {
+                ui.label("You're set. portal can see the area you frame.");
+            } else {
+                ui.add(egui::Label::new("macOS needs your OK before portal can see the screen. Open the setting, switch Portal on, and this card updates by itself.").wrap());
+                ui.horizontal(|ui| {
+                    if ui.button("Open Screen Recording settings").clicked() {
+                        crate::capture::screen_access();
+                        crate::capture::open_screen_settings();
+                    }
+                    if ui.button("Restart portal").on_hover_text("macOS may apply the change only after portal restarts").clicked() {
+                        crate::capture::relaunch();
+                    }
+                });
+                ui.add(egui::Label::new(RichText::new("Switched it on but this still says needed? Restart portal. Not in the list? Click + there and add Portal from Applications.").color(t.text_weak)).wrap());
+            }
+        });
+        ui.add_space(4.0);
+    }
+
     fn guide(&mut self, ui: &mut Ui, sh: &Arc<Shared>, t: &Theme) {
         let cfg = sh.cfg();
         let url = format!("http://127.0.0.1:{}/mcp", sh.port);
@@ -171,6 +209,9 @@ impl Panel {
             });
             ui.add_space(4.0);
         };
+        if cfg!(target_os = "macos") {
+            self.permission_card(ui, t);
+        }
         step(ui, "1", "Frame it", "Drag the title bar to move the frame, and drag any edge or corner to resize it, until it covers what you want your agent to see.");
         step(ui, "2", "Watch", &format!(
             "Press Watch or {}. The frame turns red and clicks inside pass through to your apps. Press it again to pause; pausing drops every frame. {} hides the frame (and pauses).",

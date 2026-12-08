@@ -280,10 +280,16 @@ impl eframe::App for App {
                 self.hidden = false;
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             }
-            if on {
-                self.panel.open = None;
+            if on && !capture::has_screen_access() {
+                // Show the setup card instead of capturing blank frames.
+                capture::screen_access();
+                self.panel.open = Some(panel::Tab::Guide);
+            } else {
+                if on {
+                    self.panel.open = None;
+                }
+                self.set_watching(on);
             }
-            self.set_watching(on);
         }
         if let Some(copy_path) = sh.snip_requested.lock().unwrap().take() {
             if self.snip.is_some() {
@@ -511,10 +517,7 @@ impl eframe::App for App {
             ui.put(r, egui::Button::new(egui::RichText::new(label).size(14.0)).corner_radius(8.0)).clicked()
         };
         if button(ui, if watching { "Pause" } else { "Watch" }, 76.0) {
-            self.set_watching(!watching);
-            if !watching {
-                self.panel.open = None;
-            }
+            sh.toggle_requested.store(true, Ordering::Relaxed);
         }
         if button(ui, "?", 30.0) {
             self.panel.open = if self.panel.open.is_some() { None } else { Some(panel::Tab::Guide) };
