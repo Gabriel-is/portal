@@ -58,6 +58,14 @@ While watching, the frame is red and clicks pass through the inside to your apps
 
 It also provides the `setup` and `watch` prompts (slash commands in Claude Code), the `portal://skill` and `portal://config` resources, and server instructions that every MCP client receives on connect. `portal skill` prints the full skill.
 
+## Portal a window
+
+Click **Windows** on the frame to list the windows on your desktop.
+- **Tick** one or more to watch them directly. The agent sees each one even when it's covered, and `look` returns the newest frame from each. Minimised windows can't be seen, and windows blocked by your privacy settings can't be picked.
+- **Frame it** moves the portal frame around a window. If the window reaches the top of the screen, portal also watches it directly, so nothing hides under the frame's title bar.
+
+While watching, the frame outlines every area hidden from the agent (secrets, blocked apps) and says so in the status bar. If a capture fails, the frame dims and shows the reason.
+
 ## Screenshots
 
 portal also replaces a basic screenshot tool:

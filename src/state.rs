@@ -40,6 +40,8 @@ pub struct Frame {
     /// Number of secrets and blocked windows hidden in this frame.
     pub hidden_secrets: usize,
     pub hidden_windows: usize,
+    /// The window this frame came from when watching windows directly (window mode).
+    pub source: Option<String>,
 }
 
 pub struct Marker {
@@ -160,6 +162,15 @@ pub struct Shared {
     /// Parts of the last frame that were blacked out before reaching the agent, as
     /// fractions of the frame (x, y, w, h). Drawn on the overlay so the user knows.
     pub hidden: Mutex<Vec<[f32; 4]>>,
+    /// Windows watched directly, even when covered (picked in the window picker).
+    pub targets: Mutex<Vec<Target>>,
+    pub picker_open: AtomicBool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub id: u32,
+    pub label: String,
 }
 
 impl Shared {
@@ -193,6 +204,8 @@ impl Shared {
             decided: Condvar::new(),
             update: Mutex::new(Default::default()),
             hidden: Mutex::new(Vec::new()),
+            targets: Mutex::new(Vec::new()),
+            picker_open: AtomicBool::new(false),
         }
     }
 

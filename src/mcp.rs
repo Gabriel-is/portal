@@ -399,6 +399,13 @@ fn image(f: &Frame, detail: &str, cfg: &Config) -> Value {
 
 fn describe(f: &Frame) -> String {
     let mut s = format!("frame #{} · {}x{} px · {:.1}s old", f.id, f.width, f.height, f.at.elapsed().as_secs_f32());
+    if let Some(src) = &f.source {
+        s += &format!(" · window watched directly: {src} (seen even when covered)");
+        if f.hidden_secrets > 0 {
+            s += &format!(" · privacy: {} secret line(s) blacked out", f.hidden_secrets);
+        }
+        return s;
+    }
     if let Some(a) = f.apps.iter().find(|a| a.focused).or(f.apps.first()) {
         s += &format!(" · showing {}", a.app);
         if !a.title.is_empty() {
@@ -511,7 +518,23 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                     let frames = shared.frames.lock().unwrap();
                     let Some(f) = frames.back() else { return fail("no frame yet; try again in a second") };
                     let mut out = vec![];
-                    frame_content(f, format, detail, &cfg, &mut out);
+                    // The newest frame from each source: the portal frame and every watched window.
+                    let mut seen: Vec<&Option<String>> = vec![];
+                    let mut picked: Vec<&Frame> = vec![];
+                    for fr in frames.iter().rev() {
+                        if !seen.contains(&&fr.source) {
+                            seen.push(&fr.source);
+                            picked.push(fr);
+                        }
+                    }
+                    if picked.len() > 1 {
+                        out.push(text(format!("{} sources: the portal frame and/or windows watched directly.", picked.len())));
+                        for fr in picked.iter().rev() {
+                            frame_content(fr, format, detail, &cfg, &mut out);
+                        }
+                    } else {
+                        frame_content(f, format, detail, &cfg, &mut out);
+                    }
                     ok(out)
                 }
                 "recent" => {

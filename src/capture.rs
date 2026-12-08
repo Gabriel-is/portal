@@ -2,7 +2,7 @@
 
 use crate::ocr;
 use crate::privacy::{self, Mapping};
-use crate::state::{AppInView, Frame, Region, Shared};
+use crate::state::{AppInView, Frame, Region, Shared, Target};
 use image::{DynamicImage, Rgba, RgbaImage, imageops::FilterType};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -109,14 +109,17 @@ fn run(shared: Arc<Shared>) {
         if shared.is_watching() {
             if !screen_access() {
                 set_error(&shared, "Screen Recording is off for portal, so frames come back blank. Turn it on in System Settings › Privacy & Security › Screen & System Audio Recording, then quit and reopen portal.".into());
-            } else if let Some(region) = region {
-                match grab(region) {
-                    Ok(img) => match process(&shared, region, img) {
-                        Ok(()) => *shared.last_error.lock().unwrap() = None,
+            } else {
+                if let Some(region) = region {
+                    match grab(region) {
+                        Ok(img) => match process(&shared, region, img, None) {
+                            Ok(()) => *shared.last_error.lock().unwrap() = None,
+                            Err(e) => set_error(&shared, e),
+                        },
                         Err(e) => set_error(&shared, e),
-                    },
-                    Err(e) => set_error(&shared, e),
+                    }
                 }
+                watch_windows(&shared, &cfg);
             }
         }
         prune(&shared, cfg.capture.keep_seconds, cfg.capture.max_frames);
@@ -124,6 +127,49 @@ fn run(shared: Arc<Shared>) {
         let interval = Duration::from_secs_f32(1.0 / cfg.capture.fps.max(0.2));
         std::thread::sleep(interval.saturating_sub(tick.elapsed()));
     }
+}
+
+/// Capture each picked window by itself: macOS returns its content even when other
+/// windows cover it. Minimised windows and closed ones are skipped (closed ones dropped).
+fn watch_windows(shared: &Shared, cfg: &crate::config::Config) {
+    let targets = shared.targets.lock().unwrap().clone();
+    if targets.is_empty() {
+        return;
+    }
+    let Ok(all) = xcap::Window::all() else { return };
+    let mut gone = vec![];
+    for t in &targets {
+        let Some(w) = all.iter().find(|w| w.id().ok() == Some(t.id)) else {
+            gone.push(t.id);
+            continue;
+        };
+        if w.is_minimized().unwrap_or(false) || window_blocked(cfg, w) {
+            continue;
+        }
+        let u = if cfg!(target_os = "macos") { 1.0 } else { w.current_monitor().and_then(|m| m.scale_factor()).unwrap_or(1.0) };
+        let (Ok(x), Ok(y), Ok(ww), Ok(wh)) = (w.x(), w.y(), w.width(), w.height()) else { continue };
+        let region = Region { x: x as f32 / u, y: y as f32 / u, w: ww as f32 / u, h: wh as f32 / u, ppp: u };
+        match w.capture_image() {
+            Ok(img) if img.width() > 1 && img.height() > 1 => {
+                if let Err(e) = process(shared, region, img, Some(t)) {
+                    eprintln!("portal: window {}: {e}", t.label);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("portal: window {}: {e}", t.label),
+        }
+    }
+    if !gone.is_empty() {
+        shared.targets.lock().unwrap().retain(|t| !gone.contains(&t.id));
+        shared.repaint();
+    }
+}
+
+/// Whether privacy settings block this window (it is then never captured directly).
+pub fn window_blocked(cfg: &crate::config::Config, w: &xcap::Window) -> bool {
+    let (app, title) = (w.app_name().unwrap_or_default().to_lowercase(), w.title().unwrap_or_default().to_lowercase());
+    cfg.privacy.blocked_apps.iter().any(|b| !b.is_empty() && app.contains(&b.to_lowercase()))
+        || cfg.privacy.blocked_title_words.iter().any(|b| !b.is_empty() && title.contains(&b.to_lowercase()))
 }
 
 fn set_error(shared: &Shared, e: String) {
@@ -183,10 +229,11 @@ fn signature(img: &RgbaImage) -> Vec<u8> {
     DynamicImage::ImageRgba8(image::imageops::thumbnail(img, SIG_W, SIG_H)).to_luma8().into_raw()
 }
 
-fn process(shared: &Shared, region: Region, mut img: RgbaImage) -> Result<(), String> {
+fn process(shared: &Shared, region: Region, mut img: RgbaImage, target: Option<&Target>) -> Result<(), String> {
     let cfg = shared.cfg();
     let sig = signature(&img);
-    if let Some(last) = shared.frames.lock().unwrap().back() {
+    let source = target.map(|t| t.label.clone());
+    if let Some(last) = shared.frames.lock().unwrap().iter().rev().find(|f| f.source == source) {
         if !changed(&last.sig, &sig) {
             return Ok(());
         }
@@ -203,8 +250,11 @@ fn process(shared: &Shared, region: Region, mut img: RgbaImage) -> Result<(), St
         iw: img.width(),
         ih: img.height(),
     };
-    let hidden_windows = privacy::mask_blocked(&mut img, &wins, &m);
-    let apps: Vec<AppInView> = privacy::visible(&wins, &m)
+    // A directly captured window holds only itself, so other windows can't be masked onto it.
+    let hidden_windows = if target.is_some() { 0 } else { privacy::mask_blocked(&mut img, &wins, &m) };
+    let apps: Vec<AppInView> = if let Some(t) = target {
+        vec![AppInView { app: t.label.clone(), title: String::new(), share: 1.0, focused: false }]
+    } else { privacy::visible(&wins, &m)
         .into_iter()
         .map(|(i, share)| {
             let w = &wins[i];
@@ -215,7 +265,7 @@ fn process(shared: &Shared, region: Region, mut img: RgbaImage) -> Result<(), St
                 focused: w.focused,
             }
         })
-        .collect();
+        .collect() };
 
     // 2. Find text on screen and black out anything that looks like a secret.
     let (text, hidden_secrets) = if cfg.privacy.redact_secrets {
@@ -233,9 +283,11 @@ fn process(shared: &Shared, region: Region, mut img: RgbaImage) -> Result<(), St
         (None, 0)
     };
 
-    *shared.hidden.lock().unwrap() = hidden_areas(&original, &img);
+    if target.is_none() {
+        *shared.hidden.lock().unwrap() = hidden_areas(&original, &img);
+        shared.repaint();
+    }
     drop(original);
-    shared.repaint();
 
     // 3. Shrink and encode.
     let mut img = DynamicImage::ImageRgba8(img);
@@ -261,6 +313,7 @@ fn process(shared: &Shared, region: Region, mut img: RgbaImage) -> Result<(), St
         apps,
         hidden_secrets,
         hidden_windows,
+        source,
     };
     let mut frames = shared.frames.lock().unwrap();
     frames.push_back(frame);

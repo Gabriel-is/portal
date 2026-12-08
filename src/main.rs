@@ -9,6 +9,7 @@ mod panel;
 mod privacy;
 mod snip;
 mod cards;
+mod picker;
 mod annotate;
 mod state;
 mod stdio;
@@ -520,6 +521,11 @@ impl eframe::App for App {
         if button(ui, if watching { "Pause" } else { "Watch" }, 76.0) {
             sh.toggle_requested.store(true, Ordering::Relaxed);
         }
+        let nw = sh.targets.lock().unwrap().len();
+        if button(ui, &if nw > 0 { format!("Windows ({nw})") } else { "Windows".into() }, if nw > 0 { 108.0 } else { 86.0 }) {
+            let open = sh.picker_open.load(Ordering::Relaxed);
+            sh.picker_open.store(!open, Ordering::Relaxed);
+        }
         if button(ui, "?", 30.0) {
             self.panel.open = if self.panel.open.is_some() { None } else { Some(panel::Tab::Guide) };
         }
@@ -564,7 +570,11 @@ impl eframe::App for App {
             (e.clone(), t.watch)
         } else if watching {
             let n = sh.hidden.lock().unwrap().len();
-            let base = if cfg.ui.token_meter { "watching".to_string() } else { format!("watching · ~{} tokens sent", human(tokens)) };
+            let nw = sh.targets.lock().unwrap().len();
+            let mut base = if cfg.ui.token_meter { "watching".to_string() } else { format!("watching · ~{} tokens sent", human(tokens)) };
+            if nw > 0 {
+                base += &format!(" · +{nw} window{}", if nw == 1 { "" } else { "s" });
+            }
             if n > 0 { (format!("{base} · {n} area{} hidden from Claude", if n == 1 { "" } else { "s" }), t.text) } else { (base, t.text_weak) }
         } else {
             ("portal · paused".to_string(), t.text_weak)
@@ -619,6 +629,7 @@ impl eframe::App for App {
             }
         }
         cards::show(&ctx, &sh, &t);
+        picker::show(&ctx, &sh, &t);
         if self.panel.open.is_some() {
             let errs = self.hotkeys.as_ref().map(|h| h.errors.clone()).unwrap_or_default();
             self.panel.show(ui, cap.shrink(8.0), &sh, &t, &errs);

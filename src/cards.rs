@@ -47,7 +47,26 @@ pub fn show(ctx: &egui::Context, sh: &Shared, t: &Theme) {
             let mut close = false;
             // Header: drag the title to move the card.
             let title = cards.checklist.as_ref().map(|c| c.title.clone()).unwrap_or_else(|| "Note".into());
-            let r = ui.add(egui::Label::new(RichText::new(title).size(17.0).strong().color(t.text)).sense(egui::Sense::drag()));
+            // A full-width grab bar with a grip, so it's clear where to hold the card.
+            let (bar, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click_and_drag());
+            let p = ui.painter();
+            let hot = r.hovered() || r.dragged();
+            p.rect_filled(bar, 8.0, if hot { t.button_hover } else { t.track });
+            for row in 0..3 {
+                for col in 0..2 {
+                    let c = egui::pos2(bar.min.x + 12.0 + col as f32 * 5.0, bar.center().y - 5.0 + row as f32 * 5.0);
+                    p.circle_filled(c, 1.4, t.text_weak);
+                }
+            }
+            let g = p.layout_no_wrap(title, egui::FontId::proportional(16.0), t.text);
+            let clip = egui::Rect::from_min_max(egui::pos2(bar.min.x + 28.0, bar.min.y), egui::pos2(bar.max.x - 8.0, bar.max.y));
+            p.with_clip_rect(clip).galley(egui::pos2(bar.min.x + 28.0, bar.center().y - g.size().y / 2.0), g, t.text);
+            if r.dragged() {
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else if r.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            let r = r.on_hover_text("Drag to move");
             if r.drag_started() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
