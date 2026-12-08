@@ -14,6 +14,7 @@ enum Action {
     ToggleVisible,
     Region,
     RegionPath,
+    CancelSnip,
 }
 
 pub struct Hotkeys {
@@ -21,6 +22,8 @@ pub struct Hotkeys {
     active: Vec<HotKey>,
     applied: Option<(config::Hotkeys, String, String)>,
     map: Arc<Mutex<HashMap<u32, Action>>>,
+    /// A plain Esc, held only while the screenshot overlay is up.
+    escape: Option<HotKey>,
     /// Problems from the last registration, shown in settings.
     pub errors: Vec<String>,
 }
@@ -40,11 +43,32 @@ impl Hotkeys {
                 Some(Action::ToggleVisible) => s.visible_toggle_requested.store(true, Ordering::Relaxed),
                 Some(Action::Region) => *s.snip_requested.lock().unwrap() = Some(false),
                 Some(Action::RegionPath) => *s.snip_requested.lock().unwrap() = Some(true),
+                Some(Action::CancelSnip) => s.snip_cancel.store(true, Ordering::Relaxed),
                 None => return,
             }
             s.repaint();
         }));
-        Some(Self { manager, active: vec![], applied: None, map, errors: vec![] })
+        Some(Self { manager, active: vec![], applied: None, map, escape: None, errors: vec![] })
+    }
+
+    /// Grab Esc system-wide while the screenshot overlay is up, so it can always be cancelled
+    /// even if macOS didn't give the overlay keyboard focus. Main thread only.
+    pub fn hold_escape(&mut self, on: bool) {
+        match (on, self.escape) {
+            (true, None) => {
+                let hk = HotKey::new(None, global_hotkey::hotkey::Code::Escape);
+                if self.manager.register(hk).is_ok() {
+                    self.map.lock().unwrap().insert(hk.id(), Action::CancelSnip);
+                    self.escape = Some(hk);
+                }
+            }
+            (false, Some(hk)) => {
+                let _ = self.manager.unregister(hk);
+                self.map.lock().unwrap().remove(&hk.id());
+                self.escape = None;
+            }
+            _ => {}
+        }
     }
 
     /// Register the configured shortcuts if they changed. Main thread only.
@@ -57,7 +81,7 @@ impl Hotkeys {
             let _ = self.manager.unregister(hk);
         }
         let mut map = self.map.lock().unwrap();
-        map.clear();
+        map.retain(|_, a| matches!(a, Action::CancelSnip));
         self.errors.clear();
         for (spec, action, name) in [
             (&want.toggle_watch, Action::ToggleWatch, "Watch / pause"),

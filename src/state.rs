@@ -99,6 +99,8 @@ pub struct Shared {
     pub snip_requested: Mutex<Option<bool>>,
     /// Short-lived message in the title bar.
     pub toast: Mutex<Option<(String, Instant)>>,
+    /// Set by the Esc hotkey to cancel the screenshot overlay.
+    pub snip_cancel: AtomicBool,
     /// Screenshots saved this session, oldest first.
     pub captures: Mutex<Vec<std::path::PathBuf>>,
     pub port: u16,
@@ -128,6 +130,7 @@ impl Shared {
             visible_toggle_requested: AtomicBool::new(false),
             snip_requested: Mutex::new(None),
             toast: Mutex::new(None),
+            snip_cancel: AtomicBool::new(false),
             captures: Mutex::new(vec![]),
             port,
             usage: Mutex::new(Usage { since: Some(SystemTime::now()), ..Default::default() }),

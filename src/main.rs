@@ -277,7 +277,11 @@ impl eframe::App for App {
             self.set_watching(on);
         }
         if let Some(copy_path) = sh.snip_requested.lock().unwrap().take() {
-            if self.snip.is_none() {
+            if self.snip.is_some() {
+                // Pressing the shortcut again backs out.
+                self.snip = None;
+            } else {
+                sh.snip_cancel.store(false, Ordering::Relaxed);
                 match snip::Snip::begin(copy_path) {
                     Ok(s) => self.snip = Some(s),
                     Err(e) => sh.toast(e),
@@ -580,6 +584,12 @@ impl eframe::App for App {
             color,
         );
 
+        if sh.snip_cancel.swap(false, Ordering::Relaxed) {
+            self.snip = None;
+        }
+        if let Some(h) = self.hotkeys.as_mut() {
+            h.hold_escape(self.snip.is_some());
+        }
         if let Some(s) = self.snip.as_mut() {
             match s.show(&ctx, t.accent) {
                 Some(snip::Outcome::Done(r)) => {

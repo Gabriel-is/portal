@@ -18,6 +18,7 @@ pub struct Snip {
     copy_path: bool,
     start: Option<Pos2>,
     focused: bool,
+    opened: std::time::Instant,
 }
 
 pub enum Outcome {
@@ -38,12 +39,16 @@ impl Snip {
         let origin = Pos2::new(mon.x().map_err(s)? as f32 / k, mon.y().map_err(s)? as f32 / k);
         let size = Vec2::new(mon.width().map_err(s)? as f32 / k, mon.height().map_err(s)? as f32 / k);
         let scale = img.width() as f32 / size.x;
-        Ok(Self { img, tex: None, origin, size, scale, copy_path, start: None, focused: false })
+        Ok(Self { img, tex: None, origin, size, scale, copy_path, start: None, focused: false, opened: std::time::Instant::now() })
     }
 
     /// Show the selector; returns when the user finishes or cancels.
     pub fn show(&mut self, ctx: &egui::Context, accent: Color32) -> Option<Outcome> {
         let mut out = None;
+        // Never leave a frozen screen up: give up after a minute of no selection.
+        if self.start.is_none() && self.opened.elapsed() > std::time::Duration::from_secs(60) {
+            return Some(Outcome::Cancel);
+        }
         let vb = egui::ViewportBuilder::default()
             .with_title("portal capture")
             .with_position(self.origin)
@@ -54,9 +59,11 @@ impl Snip {
             .with_taskbar(false);
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("portal-snip"), vb, |ctx, _| {
             if !self.focused {
+                activate_app();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 self.focused = true;
             }
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
             let tex = self.tex.get_or_insert_with(|| {
                 let ci = ColorImage::from_rgba_unmultiplied([self.img.width() as usize, self.img.height() as usize], self.img.as_raw());
                 ctx.load_texture("portal-snip", ci, egui::TextureOptions::LINEAR)
@@ -100,7 +107,7 @@ impl Snip {
                     }
                     None => {
                         p.rect_filled(full, 0.0, dim);
-                        let hint = if self.copy_path { "Drag to capture · the file path goes on the clipboard · Esc cancels" } else { "Drag to capture · Esc cancels" };
+                        let hint = if self.copy_path { "Drag to capture · the file path goes on the clipboard · Esc cancels" } else { "Drag to capture · Esc or the shortcut again cancels" };
                         let g = p.layout_no_wrap(hint.into(), egui::FontId::proportional(16.0), Color32::WHITE);
                         let at = Pos2::new(full.center().x - g.size().x / 2.0, full.min.y + 60.0);
                         p.rect_filled(Rect::from_min_size(at, g.size()).expand(10.0), 12.0, Color32::from_black_alpha(170));
@@ -154,6 +161,20 @@ impl Snip {
         };
         let priv_note = if hidden > 0 { format!(" · {hidden} hidden") } else { String::new() };
         Ok(format!("Saved {name} · {what}{priv_note}"))
+    }
+}
+
+/// Bring portal to the front so the overlay gets keys and the first click (macOS doesn't
+/// focus windows of a background app).
+fn activate_app() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        if !app.is_null() {
+            let _: () = msg_send![app, activateIgnoringOtherApps: true];
+        }
     }
 }
 
