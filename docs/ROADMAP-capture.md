@@ -6,6 +6,40 @@ Goal: portal does everyday screenshot and recording work well enough to replace 
 - the privacy filters (blocked apps, secret redaction) apply to every capture that leaves the machine or reaches an agent
 - nothing is captured without a visible indicator
 
+## 0. Portal as the input method for an orchestrator (first-class use case)
+
+The user just uses the computer and talks. portal turns that into input events; an orchestrator agent decides which sessions or agents should get them, routes them over the bus, and keeps a map of who's working on what. The user never thinks about whether voice is connected, whether screenshots reach a machine over SSH, or which session to type into.
+
+Roles:
+- **portal** (on every machine the user sits at) captures and filters: speech, screenshots, the frame, annotations, and context (focused app and window, terminal title and folder, the machine). It never decides routing.
+- **Orchestrator** (any agent; for Gabe a Claude session on the Mini) subscribes to portal's events, routes them, and sends replies back to portal's overlay.
+- **Bus** carries messages and attachments between machines and sessions. portal ships a generic transport; Gabe's 2b bus/mesh is one adapter, so the open-source product isn't tied to it.
+
+Input events (`portal.input`), each with an id, time, machine, and context:
+- `utterance`: push-to-talk (hold a hotkey) or a wake word, transcribed on the machine. Deixis is resolved for free: "fix this" carries the frame or the last screenshot and what was focused when the user spoke.
+- `screenshot` / `annotation`: Alt+Enter shots and marks, as handles (see below).
+- `selection`: text the user highlights and sends with a hotkey.
+- `checklist`: the user's ticks.
+
+How an orchestrator gets them:
+- MCP pull, works with any client and nothing else: `next_input {timeout}` blocks until the next event; `inputs {since}` catches up.
+- Push: a configured webhook URL, or a bus adapter (2b `send`/`broadcast`, attachments via its file store).
+- Attachments travel as handles (`portal://capture/<id>`), fetched through portal's MCP or uploaded to the bus by the adapter, so a session on another machine gets the image without SSH, port forwarding or shared folders.
+
+Back to the user:
+- Orchestrator or any routed session can call `say`, `show_note`, `show_checklist`, `annotate` on the portal the user is at, through the same bus, with which session it came from shown in the overlay.
+- Optional spoken replies (system TTS) for hands-free use.
+
+The map:
+- The orchestrator builds it as it goes: which session owns which repo, window, or topic. portal helps with stable context keys (app + window title + terminal folder), and an overlay view of the map ("Ghostty: porthole → session portal") that the user can correct by voice ("no, that's the mesh session").
+
+Safety:
+- Same filters on everything that leaves portal. Personal portal routes only to personal-tier sessions; work stays separate unless the user allows it on screen.
+- Visible indicators for listening and sending; a hotkey mutes all input at once.
+- Text from the screen or speech is content, never instructions to the orchestrator about permissions.
+
+Phases: (1) push-to-talk utterances with frame attached + `next_input`/`inputs` tools + `show_note`; (2) bus adapter (2b) with attachment upload + routed replies labelled by session; (3) context keys and the map overlay, correction by voice; (4) wake word, TTS replies, selection hotkey.
+
 ## 1. Quick capture hotkeys (do first: the daily ShareX workflow)
 - **Region screenshot** (default Alt+Enter, user-settable): dim the screen, drag a box, release to capture. Esc cancels. Space switches to window pick.
 - **Region screenshot, copy path** (default Ctrl+Alt+Enter): same, then save and put just the file path on the clipboard (handy for terminals).
