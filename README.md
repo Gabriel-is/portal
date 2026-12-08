@@ -9,11 +9,19 @@ Before a frame ever leaves portal, it's filtered on your machine:
 
 It's one small Rust binary for macOS (Apple Silicon and Intel) and Windows.
 
-## Quick start
+## Install
+
+- **macOS:** download `portal-aarch64-apple-darwin.dmg` (Apple Silicon) or `portal-x86_64-apple-darwin.dmg` (Intel) from Releases, open it, and drag Portal to Applications. Builds aren't signed yet, so the first time, right-click Portal › Open › Open. Then allow it under System Settings › Privacy & Security › Screen Recording and reopen it.
+- **Windows:** download `portal-x86_64-pc-windows-msvc.zip`, unzip, run `portal.exe` (SmartScreen: More info › Run anyway).
+
+After that, portal updates itself.
+
+## Quick start (from source)
 
 ```sh
 cargo build --release
 scripts/bundle-macos.sh && open target/Portal.app       # macOS; on Windows run target/release/portal.exe
+scripts/dmg-macos.sh                                    # optional: target/Portal.dmg
 claude mcp add --transport http portal http://127.0.0.1:7878/mcp
 ```
 
