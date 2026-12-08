@@ -211,16 +211,28 @@ pub fn redact_secrets(img: &mut RgbaImage, cfg: &crate::config::Config, det: &pr
     let lines = ocr::recognize(img, cfg.privacy.ocr_level == "accurate")?;
     let mut hidden = 0;
     let mut out = Vec::with_capacity(lines.len());
+    let width = img.width() as f32;
     for l in &lines {
         if det.is_secret(&l.text) {
             hidden += 1;
-            let pad = (l.h * 0.25).max(3.0);
+            // OCR can split one visual line into pieces and report a box that's shorter than
+            // the text, so cover from the line's start to the right edge of the image, and
+            // grow up/down to any other piece on the same row.
+            let (mut top, mut bottom) = (l.y, l.y + l.h);
+            for o in &lines {
+                let overlap = (o.y + o.h).min(l.y + l.h) - o.y.max(l.y);
+                if overlap > 0.5 * o.h.min(l.h) && o.x + o.w > l.x {
+                    top = top.min(o.y);
+                    bottom = bottom.max(o.y + o.h);
+                }
+            }
+            let pad = (l.h * 0.3).max(3.0);
             privacy::fill(
                 img,
                 (l.x - pad).max(0.0) as u32,
-                (l.y - pad).max(0.0) as u32,
-                (l.x + l.w + pad) as u32,
-                (l.y + l.h + pad) as u32,
+                (top - pad).max(0.0) as u32,
+                width as u32,
+                (bottom + pad) as u32,
                 Rgba([0, 0, 0, 255]),
             );
         }

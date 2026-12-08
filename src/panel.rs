@@ -283,6 +283,7 @@ impl Panel {
         ui.add(egui::Slider::new(&mut c.capture.max_edge, 512..=2048).text("max image size (px)"));
         ui.add(egui::Slider::new(&mut c.capture.keep_seconds, 10..=600).text("keep frames (seconds, memory only)"));
         ui.checkbox(&mut c.capture.grayscale, "Grayscale (fewer bytes)");
+        ui.checkbox(&mut c.ui.token_meter, "Show the token meter in the title bar");
 
         heading(ui, "Screenshots");
         ui.horizontal(|ui| {

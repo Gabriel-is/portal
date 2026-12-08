@@ -61,7 +61,8 @@ Walk through these one at a time. Ask before each change, and show the setting y
    - `hotkeys.toggle_watch` / `hotkeys.toggle_visible`: strings like `"Ctrl+Alt+Cmd+P"`. Modifiers are Ctrl, Alt, Shift and Cmd (Super on Windows), plus one key. Empty disables the shortcut.
    - `frame.watch_color`, `frame.paused_color`, `frame.agent_color`: `"#RRGGBB"`.
    - `frame.border_width` (2–12), `frame.intensity` (0.6–1.0), `frame.effect` (`none`, `glow` or `pulse`), `frame.glass`.
-   - `ui.theme` (`dark` or `light`), `ui.check_updates`.
+   - `ui.theme` (`dark` or `light`), `ui.check_updates`, `ui.token_meter` (the token count in the title bar).
+   - For a status line, `portal usage` prints e.g. `● portal 12.4k tok` and nothing when portal isn't running; `--json` for full numbers. Offer to add it to the user's status line command, but ask before editing their settings.
    The watching indicator has floors (width ≥ 2, intensity ≥ 0.6) so it can't be hidden. Don't try to work around them.
 5. **Screenshots** (the user's own quick captures, like ShareX). Alt+Enter freezes the screen under the mouse; the user drags a box, and portal saves it and copies the image. Ctrl+Alt+Enter does the same but copies just the file path. Settings:
    - `shots.folder` (default `~/Pictures/portal`), `shots.format` (`png` or `jpg`).

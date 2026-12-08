@@ -85,6 +85,20 @@ fn handle(mut req: tiny_http::Request, shared: &Shared, token: Option<&str>, loc
     if path == "/health" {
         return respond(req, 200, json!({"ok": true, "watching": shared.is_watching()}).to_string());
     }
+    if path == "/usage" {
+        let u = shared.usage.lock().unwrap();
+        let cfg = shared.cfg();
+        return respond(req, 200, json!({
+            "watching": shared.is_watching(),
+            "tokens": u.total(),
+            "image_tokens": u.image_tokens,
+            "text_tokens": u.text_tokens,
+            "images": u.images,
+            "calls": u.calls,
+            "last_call_tokens": u.last_call_tokens,
+            "budget": cfg.tokens.session_budget,
+        }).to_string());
+    }
     if path != "/mcp" {
         return respond(req, 404, r#"{"error":"not found; use /mcp"}"#.into());
     }

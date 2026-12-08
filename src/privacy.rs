@@ -10,7 +10,7 @@ const BUILTIN: &[&str] = &[
     r"gh[pousr]_[A-Za-z0-9]{20,}",
     r"github_pat_[A-Za-z0-9_]{20,}",
     r"glpat-[A-Za-z0-9_\-]{20,}",
-    r"xox[abposr]-[A-Za-z0-9\-]{10,}",
+    r"xox[abposr][.\-_ ]{0,2}[A-Za-z0-9\-]{10,}",
     r"sk-[A-Za-z0-9_\-]{20,}",
     r"(sk|rk|pk)_(live|test)_[A-Za-z0-9]{16,}",
     r"AIza[0-9A-Za-z_\-]{30,}",
@@ -44,7 +44,7 @@ impl Detector {
 
     pub fn is_secret(&self, text: &str) -> bool {
         let text = &normalize(text);
-        self.patterns.iter().any(|r| r.is_match(text)) || text.split(token_sep).any(high_entropy)
+        self.patterns.iter().any(|r| r.is_match(text)) || text.split(token_sep).any(high_entropy) || card_number(text)
     }
 
     /// The text with every secret replaced by [REDACTED].
@@ -57,7 +57,12 @@ impl Detector {
         for t in toks {
             s = s.replace(&t, "[REDACTED]");
         }
-        s
+        s = card_re().replace_all(&s, |c: &regex::Captures| if card_number(&c[0]) { "[REDACTED]".to_string() } else { c[0].to_string() }).into_owned();
+        // Don't leave fragments of a secret next to the mark: take the whole word around it.
+        s.split(' ')
+            .map(|w| if w.contains("[REDACTED]") { "[REDACTED]" } else { w })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -82,36 +87,69 @@ fn token_sep(c: char) -> bool {
 
 /// Long random-looking strings: API keys and tokens without a known prefix.
 fn high_entropy(t: &str) -> bool {
-    if t.len() < 20 || !t.chars().all(|c| c.is_ascii_alphanumeric() || "_-+=/".contains(c)) {
+    let t = t.trim_matches(|c: char| c == '.' || c == '=');
+    if t.chars().count() < 20 || !t.chars().all(|c| c.is_alphanumeric() || "_-+=/.".contains(c)) {
         return false;
     }
-    let has_digit = t.chars().any(|c| c.is_ascii_digit());
-    let has_alpha = t.chars().any(|c| c.is_ascii_alphabetic());
-    if !has_digit || !has_alpha {
-        return false;
+    // JWTs and dotted tokens: judge each part (domain names have short parts).
+    if t.contains('.') {
+        return t.split('.').any(high_entropy);
     }
-    // Paths like a/b/c are not keys; a long single run might be.
-    if t.split('/').all(|seg| seg.len() < 20) {
-        return false;
+    if t.contains('/') {
+        // Absolute paths: only a long random run inside one segment counts; UUIDs and
+        // hyphenated names (-Users-me-code) don't.
+        if t.starts_with('/') || t.starts_with("~/") || t.contains("=/") {
+            return t.split(['/', '=']).any(|seg| !is_uuid(seg) && seg.split('-').any(random_run));
+        }
+        // Relative paths like a/b/c are not keys; a long single run might be.
+        if t.split('/').all(|seg| seg.chars().count() < 20) {
+            return false;
+        }
     }
     // Git commit hashes and UUIDs are everywhere on developer screens.
-    let hex = |s: &str| s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
-    if t.len() == 40 && hex(t) {
+    if t.len() == 40 && is_hex(t) || is_uuid(t) {
         return false;
     }
-    if t.len() == 36 && t.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && hex(&t.replace('-', "")) {
+    random_run(t)
+}
+
+fn is_hex(s: &str) -> bool {
+    s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36 && s.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && is_hex(&s.replace('-', ""))
+}
+
+/// 20+ characters mixing letters and digits with high character entropy.
+fn random_run(t: &str) -> bool {
+    let n = t.chars().count();
+    if n < 20 || !t.chars().any(|c| c.is_ascii_digit()) || !t.chars().any(|c| c.is_alphabetic()) {
         return false;
     }
-    let mut counts = [0u32; 128];
-    for b in t.bytes() {
-        counts[b as usize] += 1;
+    let mut counts = [0u32; 129];
+    for c in t.chars() {
+        counts[(c as usize).min(128)] += 1;
     }
-    let n = t.len() as f32;
     let entropy: f32 = counts.iter().filter(|&&c| c > 0).map(|&c| {
-        let p = c as f32 / n;
+        let p = c as f32 / n as f32;
         -p * p.log2()
     }).sum();
     entropy >= 3.5
+}
+
+/// Card-number-shaped digit runs (13–19 digits, spaces or dashes allowed) that pass the Luhn check.
+fn card_number(text: &str) -> bool {
+    let re = card_re();
+    re.find_iter(text).any(|m| {
+        let d: Vec<u32> = m.as_str().chars().filter_map(|c| c.to_digit(10)).collect();
+        (13..=19).contains(&d.len()) && d.iter().rev().enumerate().map(|(i, &x)| if i % 2 == 1 { let y = x * 2; if y > 9 { y - 9 } else { y } } else { x }).sum::<u32>() % 10 == 0
+    })
+}
+
+fn card_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\b\d(?:[ \-]?\d){12,18}\b").unwrap())
 }
 
 /// A window on screen, front to back, in screen points.
@@ -259,6 +297,11 @@ mod tests {
             "x9Kq2mLp7Vn4Rt8Zw3Yb6Hc1Jd5Fg0Qa",
             "export OPENAI_API_KEY=sk-proj-Хa81kLm29QpZv4Rt7Yw3Nc6Hb",
             "MY_SERVICE_TOKEN=abcd1234",
+            "2  eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkZha2UifQ.IByZP8dzGMOuCpOdpuDgTWcyjRMaGdErq9blvW3Umdm",
+            "xox\x62.-0761234567890-1234567890123-N70MLCuwcx0S2YCVZYA7RHFP",
+            "5  y8hc8fP8Z6s5axgX46X1fwVqV91wZKS+KBZ2tEGZVojяp3AyZ00MKLE5PeeyRF6i",
+            "IByZP8dzGMOuCpOdpuDgTWcyjRMaGdErq9blvW3Umdm",
+            "4111 1111 1111 1111 exp 12/29",
         ] {
             assert!(d().is_secret(s), "missed: {s}");
         }
@@ -273,6 +316,9 @@ mod tests {
             "/Users/someone/Library/Application Support/portal/config.json",
             "VNRequestTextRecognitionLevel",
             "The password field is below",
+            "S=/private/tmp/claude-501/-Users-someone-code/a397cd53-de9d-42fa-bc3c-fc92cc243311/scratchpad; R=$(python3 -c x)",
+            "call 555 123 4567 or 1234 5678 9012",
+            "docs.rs/eframe/latest/eframe/struct.NativeOptions.html",
         ] {
             assert!(!d().is_secret(s), "false positive: {s}");
         }
@@ -281,5 +327,7 @@ mod tests {
     #[test]
     fn scrubs() {
         assert_eq!(d().scrub("key AK\x49AIOSFODNN7EXAMPLE ok"), "key [REDACTED] ok");
+        assert_eq!(d().scrub("x Y2/uVCX:f8Kq2mLp7Vn4Rt8Zw3Yb6Hc1Jd5Fg0Qa y"), "x [REDACTED] y");
+        assert!(!d().scrub("card 4111 1111 1111 1111 ok").contains("4111"));
     }
 }

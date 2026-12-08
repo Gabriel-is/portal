@@ -5,6 +5,8 @@
 - **Screenshots.** Alt+Enter freezes the screen; drag a box and it's saved and copied. Ctrl+Alt+Enter copies just the file path instead.
 - **Your folder, your rules.** Pick the folder, PNG or JPG, the shortcuts, and how many days to keep screenshots. Only portal's own files are ever deleted.
 - **Private by default.** Screenshots hide secrets and blocked apps, like the live frame does.
+- **Token meter.** The running token estimate sits in the title bar and fills toward your budget. `portal usage` puts it in a terminal or Claude Code status line.
+- **Stronger secret hiding.** A line with a secret is now blacked out to the edge of the frame, even when OCR only sees part of it. Better at JWTs, Slack tokens misread by OCR, bare base64 keys, and card numbers; fewer false alarms on long file paths.
 - **Agents can find them.** Ask "look at my last screenshot" and your agent gets the path.
 
 ## 0.3.0

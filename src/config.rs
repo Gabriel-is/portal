@@ -134,11 +134,13 @@ pub struct Ui {
     pub seen_version: String,
     /// Whether the first-run "How portal works" has been shown.
     pub onboarded: bool,
+    /// Show the token meter in the title bar.
+    pub token_meter: bool,
 }
 
 impl Default for Ui {
     fn default() -> Self {
-        Self { theme: "dark".into(), check_updates: true, seen_version: String::new(), onboarded: false }
+        Self { theme: "dark".into(), check_updates: true, seen_version: String::new(), onboarded: false, token_meter: true }
     }
 }
 

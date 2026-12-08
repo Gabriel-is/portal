@@ -96,6 +96,14 @@ Each image is estimated with the published rules for the model family in `tokens
 
 Frames are stored only when the screen actually changes, so a still screen costs nothing.
 
+**Token meter.** The title bar shows the running estimate (and fills toward your budget if you set one). Turn it off in Settings › Capture (`ui.token_meter`).
+
+**In your status line.** `portal usage` prints a short line such as `● portal 12.4k tok` (● watching, ○ paused) and prints nothing when portal isn't running. `portal usage --json` gives the full numbers; `GET http://127.0.0.1:7878/usage` serves the same JSON. For Claude Code, add it to the command your `statusLine` runs, for example:
+
+```sh
+echo "$(your-existing-status) $(/Applications/Portal.app/Contents/MacOS/portal usage)"
+```
+
 ## Local models and other clients
 
 portal is a standard MCP server and doesn't care which model is on the other end.

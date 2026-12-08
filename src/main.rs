@@ -90,6 +90,33 @@ fn parse_args() -> Args {
                 }
             }
         }
+        Some("usage") => {
+            it.next();
+            let mut port = a.port;
+            let mut json = false;
+            while let Some(x) = it.next() {
+                match x.as_str() {
+                    "--port" => port = it.next().and_then(|p| p.parse().ok()).expect("--port needs a number"),
+                    "--json" => json = true,
+                    _ => {}
+                }
+            }
+            // Prints nothing when portal isn't running, so status lines stay clean.
+            let Some(body) = http_get(port, "/usage") else { std::process::exit(0) };
+            if json {
+                println!("{body}");
+            } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                let n = v["tokens"].as_u64().unwrap_or(0);
+                let budget = v["budget"].as_u64().unwrap_or(0);
+                let dot = if v["watching"].as_bool() == Some(true) { "●" } else { "○" };
+                if budget > 0 {
+                    println!("{dot} portal {}/{}", human(n), human(budget));
+                } else {
+                    println!("{dot} portal {} tok", human(n));
+                }
+            }
+            std::process::exit(0);
+        }
         Some("config-path") => {
             println!("{}", config::path().display());
             std::process::exit(0);
@@ -519,11 +546,32 @@ impl eframe::App for App {
         } else if let (Some(e), true) = (&err, watching) {
             (e.clone(), t.watch)
         } else if watching {
-            (format!("watching · ~{} tokens sent", human(tokens)), t.text_weak)
+            (if cfg.ui.token_meter { "watching".to_string() } else { format!("watching · ~{} tokens sent", human(tokens)) }, t.text_weak)
         } else {
             ("portal · paused".to_string(), t.text_weak)
         };
-        let clip = Rect::from_min_max(Pos2::new(text_x, bar.min.y), Pos2::new(x - 4.0, bar.max.y));
+        let mut label_end = x - 4.0;
+        if cfg.ui.token_meter && pending.is_none() && (tokens > 0 || watching) {
+            let budget = cfg.tokens.session_budget;
+            let txt = if budget > 0 { format!("{} / {}", human(tokens), human(budget)) } else { format!("{} tok", human(tokens)) };
+            let g = painter.layout_no_wrap(txt, FontId::monospace(13.0), t.text_weak);
+            let pill = Rect::from_min_size(Pos2::new(x - 12.0 - g.size().x - 16.0, bar.center().y - 11.0), egui::vec2(g.size().x + 16.0, 22.0));
+            if pill.min.x > text_x + 120.0 {
+                painter.rect_filled(pill, 11.0, t.track);
+                if budget > 0 {
+                    let frac = (tokens as f32 / budget as f32).clamp(0.0, 1.0);
+                    let fill = if frac > 0.9 { t.watch } else if frac > 0.7 { t.agent } else { t.accent };
+                    let mut r = pill;
+                    r.set_width(pill.width() * frac);
+                    painter.rect_filled(r, 11.0, fill.gamma_multiply(0.35));
+                }
+                let tip = format!("Tokens portal has sent since the last reset{}", if budget > 0 { format!(" (budget {budget})") } else { String::new() });
+                ui.interact(pill, ui.scope_id().with("token-meter"), egui::Sense::hover()).on_hover_text(tip);
+                painter.galley(pill.center() - g.size() / 2.0, g, t.text_weak);
+                label_end = pill.min.x - 8.0;
+            }
+        }
+        let clip = Rect::from_min_max(Pos2::new(text_x, bar.min.y), Pos2::new(label_end, bar.max.y));
         painter.with_clip_rect(clip).text(
             Pos2::new(text_x, bar.center().y),
             Align2::LEFT_CENTER,
@@ -583,6 +631,19 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
+}
+
+/// A tiny localhost GET for `portal usage`; None if portal isn't answering.
+fn http_get(port: u16, path: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut s = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).ok()?;
+    s.set_read_timeout(Some(std::time::Duration::from_millis(800))).ok()?;
+    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").ok()?;
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).ok()?;
+    let (head, body) = buf.split_once("\r\n\r\n")?;
+    head.starts_with("HTTP/1.1 200").then(|| body.to_string())
 }
 
 fn human(n: u64) -> String {
