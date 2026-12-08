@@ -31,6 +31,23 @@ Goal: portal does everyday screenshot and recording work well enough to replace 
 - Each mode gets its own indicator style (colour, effect) in `frame.*`, so the user always knows which mode is live (e.g. red glow = watching, solid magenta = recording video).
 - Storage caps: maximum folder size, oldest-first cleanup, never record without the indicator.
 
+## 4a. Watch windows you can't see (background monitoring)
+
+- The user picks one or more windows (a picker listing app + title, or "the window under the mouse"). portal captures each window directly, so it works while the window is covered or on another part of the screen. On macOS, ScreenCaptureKit captures covered windows but not minimized ones or windows on another Space; say so in the picker. Windows' Graphics Capture API has similar rules.
+- Only the user adds or removes watched windows. Agents can list them and read them, never add one. Blocked apps can't be picked at all.
+- Every watched window gets the same pipeline as the frame: secret redaction, change detection, memory-only buffer.
+- Indicator: a small "watching N windows" pill in the title bar, plus a tinted border on each watched window while it's visible. Pausing stops all of them.
+- Agent tools: `windows` (list watched windows), `look`/`recent`/`wait_for_change` take an optional `window` id; `wait_for_change` with `any: true` returns the first watched window that changes (good for "tell me when the build finishes").
+
+## 4b. Agent overlays: checklists and notes for the user
+
+- New tool `show_checklist {title, steps: [{text, detail?}], mode: "manual" | "auto"}` opens a small floating card (its own always-on-top viewport, glass style, movable, collapsible) next to the frame.
+- Manual mode: the user ticks steps; the agent reads progress with `checklist_status` or blocks on `wait_for_checklist` until a step changes.
+- Auto mode: the agent ticks steps as it sees them happen (`update_checklist {step, state: "pass" | "fail" | "skip" | "active", note?}`); the user can still tick or untick, and the user's ticks win.
+- Step states: pending, active (highlighted), pass, fail (shows the note), skip. A "Copy results" button puts a plain-text report on the clipboard.
+- Also `show_note {markdown, seconds?}` for one-off instructions; `clear_overlay`.
+- Overlays never cover the capture area and aren't captured.
+
 ## 5. Product polish toward a paid release ($5)
 - Signed and notarized macOS build (Apple Developer ID), signed Windows installer.
 - Menu bar / tray icon with the main actions, launch at login.
