@@ -44,18 +44,23 @@ pub fn changelog() -> Vec<(&'static str, Vec<&'static str>)> {
 
 /// Render "**Bold.** rest" as a strong lead-in plus normal text.
 fn item(ui: &mut Ui, t: &Theme, s: &str) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new("●").color(t.accent).size(9.0));
-        if let Some(rest) = s.strip_prefix("**") {
-            if let Some((bold, tail)) = rest.split_once("**") {
-                ui.label(RichText::new(bold).strong());
-                ui.label(tail.trim().replace('`', ""));
-                return;
-            }
-        }
-        ui.label(s.replace('`', ""));
-    });
+    let (bold, tail) = match s.strip_prefix("**").and_then(|r| r.split_once("**")) {
+        Some((b, rest)) => (b.to_string(), rest.trim().replace('`', "")),
+        None => (String::new(), s.replace('`', "")),
+    };
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    if !bold.is_empty() {
+        job.append(&format!("{bold} "), 0.0, egui::TextFormat { font_id: body.clone(), color: t.accent, ..Default::default() });
+    }
+    job.append(&tail, 0.0, egui::TextFormat { font_id: body, color: t.text, ..Default::default() });
+    job.wrap.max_width = ui.available_width() - 18.0;
+    let r = egui::Frame::NONE
+        .inner_margin(Margin { left: 18, right: 0, top: 0, bottom: 0 })
+        .show(ui, |ui| ui.add(egui::Label::new(job).wrap()))
+        .response;
+    // A drawn dot: the bundled font has no bullet glyph.
+    ui.painter().circle_filled(egui::pos2(r.rect.min.x + 6.0, r.rect.min.y + 10.0), 3.0, t.accent);
 }
 
 fn card(ui: &mut Ui, t: &Theme, add: impl FnOnce(&mut Ui)) {
@@ -71,7 +76,7 @@ fn card(ui: &mut Ui, t: &Theme, add: impl FnOnce(&mut Ui)) {
 }
 
 fn heading(ui: &mut Ui, s: &str) {
-    ui.add_space(6.0);
+    ui.add_space(12.0);
     ui.label(RichText::new(s).strong().size(15.0));
 }
 
@@ -119,10 +124,25 @@ impl Panel {
                         });
                     });
                     ui.separator();
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match tab {
-                        Tab::Guide => self.guide(ui, sh, t),
-                        Tab::News => self.news(ui, t),
-                        Tab::Settings => self.settings(ui, sh, t, hotkey_errors),
+                    let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                    if let Some(y) = std::env::var("PORTAL_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
+                        scroll = scroll.vertical_scroll_offset(y);
+                    }
+                    scroll.show(ui, |ui| {
+                        // Keep content clear of the scrollbar and the panel edge.
+                        {
+                            // Keep content clear of the scrollbar.
+                            ui.set_max_width(ui.available_width() - 16.0);
+                            ui.add_space(6.0);
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            ui.spacing_mut().slider_width = (ui.available_width() - 250.0).clamp(120.0, 240.0);
+                            match tab {
+                                Tab::Guide => self.guide(ui, sh, t),
+                                Tab::News => self.news(ui, t),
+                                Tab::Settings => self.settings(ui, sh, t, hotkey_errors),
+                            }
+                            ui.add_space(12.0);
+                        }
                     });
                 });
         });
@@ -237,15 +257,15 @@ impl Panel {
             [old.privacy.blocked_apps.join(", "), old.privacy.blocked_title_words.join(", "), old.privacy.extra_secret_patterns.join("  ")]
         });
         ui.label("Never show these apps (comma-separated):");
-        if ui.add(egui::TextEdit::multiline(&mut drafts[0]).desired_rows(2).desired_width(f32::INFINITY)).lost_focus() {
+        if ui.add(egui::TextEdit::multiline(&mut drafts[0]).desired_rows(2).desired_width(ui.available_width())).lost_focus() {
             c.privacy.blocked_apps = split_list(&drafts[0], ',');
         }
         ui.label("Hide windows whose title contains:");
-        if ui.add(egui::TextEdit::singleline(&mut drafts[1]).desired_width(f32::INFINITY)).lost_focus() {
+        if ui.add(egui::TextEdit::singleline(&mut drafts[1]).desired_width(ui.available_width())).lost_focus() {
             c.privacy.blocked_title_words = split_list(&drafts[1], ',');
         }
         ui.label("Extra secret patterns (regex, separated by two spaces):");
-        if ui.add(egui::TextEdit::singleline(&mut drafts[2]).desired_width(f32::INFINITY).code_editor()).lost_focus() {
+        if ui.add(egui::TextEdit::singleline(&mut drafts[2]).desired_width(ui.available_width()).code_editor()).lost_focus() {
             c.privacy.extra_secret_patterns = drafts[2].split("  ").map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
         }
 
@@ -279,7 +299,7 @@ impl Panel {
         });
 
         heading(ui, "Capture");
-        ui.add(egui::Slider::new(&mut c.capture.fps, 0.5..=10.0).text("captures per second"));
+        ui.add(egui::Slider::new(&mut c.capture.fps, 0.5..=10.0).text("captures per second").fixed_decimals(1));
         ui.add(egui::Slider::new(&mut c.capture.max_edge, 512..=2048).text("max image size (px)"));
         ui.add(egui::Slider::new(&mut c.capture.keep_seconds, 10..=600).text("keep frames (seconds, memory only)"));
         ui.checkbox(&mut c.capture.grayscale, "Grayscale (fewer bytes)");
@@ -289,7 +309,7 @@ impl Panel {
         ui.horizontal(|ui| {
             ui.label("Save to");
             let draft = self.folder_draft.get_or_insert_with(|| old.shots.folder.clone());
-            if ui.add(egui::TextEdit::singleline(draft).desired_width(f32::INFINITY)).lost_focus() && !draft.trim().is_empty() {
+            if ui.add(egui::TextEdit::singleline(draft).desired_width(ui.available_width())).lost_focus() && !draft.trim().is_empty() {
                 c.shots.folder = draft.trim().to_string();
             }
         });
@@ -325,8 +345,8 @@ impl Panel {
                 ui.label(format!("{label} colour"));
             });
         }
-        ui.add(egui::Slider::new(&mut c.frame.border_width, 2.0..=12.0).text("border width"));
-        ui.add(egui::Slider::new(&mut c.frame.intensity, 0.6..=1.0).text("border intensity while watching"));
+        ui.add(egui::Slider::new(&mut c.frame.border_width, 2.0..=12.0).text("border width").fixed_decimals(1));
+        ui.add(egui::Slider::new(&mut c.frame.intensity, 0.6..=1.0).text("border intensity while watching").fixed_decimals(2));
         ui.horizontal(|ui| {
             ui.label("While watching:");
             for e in ["none", "glow", "pulse"] {
@@ -343,6 +363,7 @@ impl Panel {
                 Status::Idle => ui.label(format!("portal {VERSION}")),
                 Status::Checking => ui.label("Checking…"),
                 Status::UpToDate => ui.label(format!("portal {VERSION} is the latest.")),
+                Status::NoReleases => ui.label(RichText::new(format!("No releases published yet at github.com/{}. You're on {VERSION}.", crate::update::REPO)).color(t.text_weak)),
                 Status::Available { version, .. } => {
                     ui.label(RichText::new(format!("portal {version} is available.")).color(t.accent));
                     if ui.button("Install and restart").clicked() {
@@ -379,8 +400,8 @@ impl Panel {
                 self.drafts = None;
                 self.folder_draft = None;
             }
-            ui.label(RichText::new(format!("portal {VERSION} · {}", config::path().display())).color(t.text_weak));
         });
+        ui.add(egui::Label::new(RichText::new(format!("portal {VERSION} · settings file: {}", config::path().display())).color(t.text_weak)).wrap());
 
         c.sanitize();
         if c != old {

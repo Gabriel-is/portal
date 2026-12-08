@@ -58,6 +58,7 @@ Phases: (1) push-to-talk utterances with frame attached + `next_input`/`inputs` 
 
 ## 2. Frame placement
 - Snap to a window (pick a window; the frame follows it as it moves and resizes; xcap window bounds).
+- Never draw outside the screen or over the app's content: when a framed app touches a display edge (or fills the screen), the frame moves inside and becomes a thin inset line or corner brackets on the app's own edge, and the title bar becomes a small floating pill, so the recording is obvious without covering anything in the app. Same rule for scribe-style app frames (section 4d).
 - Snap to a screen quadrant or half, or full screen (buttons and hotkeys).
 - Choose which monitor(s) the frame lives on, and which virtual desktops / Spaces it appears on: all, or just this one (macOS `collectionBehavior` canJoinAllSpaces; Windows virtual desktop pinning API).
 - Remember the last placement per monitor setup.

@@ -28,6 +28,8 @@ pub enum Status {
     Idle,
     Checking,
     UpToDate,
+    /// The release page doesn't exist yet (no published release, or the repo isn't public).
+    NoReleases,
     Available { version: String, notes: String, zip: String, sums: String },
     Installing(String),
     Failed(String),
@@ -60,6 +62,7 @@ pub fn check(shared: &Shared) {
     let s = match fetch_latest() {
         Ok(Some(s)) => s,
         Ok(None) => Status::UpToDate,
+        Err(e) if e.contains("404") => Status::NoReleases,
         Err(e) => Status::Failed(format!("update check failed: {e}")),
     };
     *shared.update.lock().unwrap() = s;

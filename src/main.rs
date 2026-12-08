@@ -191,6 +191,13 @@ fn main() -> eframe::Result {
             } else if c.ui.seen_version != panel::VERSION {
                 panel.open = Some(panel::Tab::News);
             }
+            // Dev aid for checking layouts: PORTAL_OPEN=guide|news|settings.
+            match std::env::var("PORTAL_OPEN").as_deref() {
+                Ok("guide") => panel.open = Some(panel::Tab::Guide),
+                Ok("news") => panel.open = Some(panel::Tab::News),
+                Ok("settings") => panel.open = Some(panel::Tab::Settings),
+                _ => {}
+            }
             if c.ui.seen_version != panel::VERSION {
                 c.ui.seen_version = panel::VERSION.into();
                 shared.apply_config(c);
