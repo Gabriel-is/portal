@@ -782,7 +782,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 let dir = cfg.shots.dir().canonicalize().unwrap_or_default();
                 let refuse = || fail("source must be \"frame\" or a portal screenshot from recent_captures");
                 let raw = std::path::Path::new(source);
-                let named_ok = raw.file_name().is_some_and(|n| n.to_string_lossy().starts_with("portal_"));
+                let named_ok = raw.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("portal_") && !n.contains("_unredacted") });
                 let parent_ok = raw.parent().and_then(|p| p.canonicalize().ok()).is_some_and(|p| p == dir);
                 if !named_ok || !parent_ok {
                     return refuse();

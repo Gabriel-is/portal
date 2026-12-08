@@ -44,7 +44,7 @@ impl Detector {
 
     pub fn is_secret(&self, text: &str) -> bool {
         let text = &normalize(text);
-        self.patterns.iter().any(|r| r.is_match(text)) || text.split(token_sep).any(high_entropy) || card_number(text)
+        self.patterns.iter().any(|r| r.is_match(text)) || text.split(token_sep).any(|t| high_entropy(t) || mixed_token(t)) || card_number(text)
     }
 
     /// The text with every secret replaced by [REDACTED].
@@ -53,16 +53,22 @@ impl Detector {
         for r in &self.patterns {
             s = r.replace_all(&s, "[REDACTED]").into_owned();
         }
-        let toks: Vec<String> = s.split(token_sep).filter(|t| high_entropy(t)).map(String::from).collect();
+        let toks: Vec<String> = s.split(token_sep).filter(|t| high_entropy(t) || mixed_token(t)).map(String::from).collect();
         for t in toks {
             s = s.replace(&t, "[REDACTED]");
         }
         s = card_re().replace_all(&s, |c: &regex::Captures| if card_number(&c[0]) { "[REDACTED]".to_string() } else { c[0].to_string() }).into_owned();
-        // Don't leave fragments of a secret next to the mark: take the whole word around it.
-        s.split(' ')
-            .map(|w| if w.contains("[REDACTED]") { "[REDACTED]" } else { w })
-            .collect::<Vec<_>>()
-            .join(" ")
+        // Don't leave fragments of a secret next to the mark: take the whole word around it,
+        // and everything after it on the line (the image bar runs to the edge too).
+        let mut out = Vec::new();
+        for w in s.split(' ') {
+            if w.contains("[REDACTED]") {
+                out.push("[REDACTED]");
+                break;
+            }
+            out.push(w);
+        }
+        out.join(" ")
     }
 }
 
@@ -123,6 +129,19 @@ fn high_entropy(t: &str) -> bool {
         return false;
     }
     random_run(t)
+}
+
+/// Err on the side of hiding: a 16+ character piece mixing upper case, lower case and
+/// digits is treated as a key even when OCR garbled it too much for the entropy test.
+fn mixed_token(t: &str) -> bool {
+    t.split(['.', '/', '-', '_', ':', '=']).any(|p| {
+        let n = p.chars().count();
+        n >= 16
+            && p.chars().filter(|c| c.is_ascii_digit()).count() >= 2
+            && p.chars().any(|c| c.is_uppercase())
+            && p.chars().any(|c| c.is_lowercase())
+            && p.chars().filter(|c| !c.is_alphanumeric()).count() * 10 <= n
+    })
 }
 
 fn is_hex(s: &str) -> bool {
@@ -318,6 +337,7 @@ mod tests {
             "4111 1111 1111 1111 exp 12/29",
             "5  4111 1111 1111 1111 exp 12/29",
             "4 k9J†2LmQ8vRt4XyZ1aBcDeFgHiJkLmNoPqRsTuVwXyZ0+/12aB",
+            "1 Um9V25.LDN5HUXJ2VHV205nSe EY7201N)C4U1BN",
         ] {
             assert!(d().is_secret(s), "missed: {s}");
         }
@@ -345,8 +365,8 @@ mod tests {
 
     #[test]
     fn scrubs() {
-        assert_eq!(d().scrub("key AK\x49AIOSFODNN7EXAMPLE ok"), "key [REDACTED] ok");
-        assert_eq!(d().scrub("x Y2/uVCX:f8Kq2mLp7Vn4Rt8Zw3Yb6Hc1Jd5Fg0Qa y"), "x [REDACTED] y");
+        assert_eq!(d().scrub("key AK\x49AIOSFODNN7EXAMPLE ok"), "key [REDACTED]");
+        assert_eq!(d().scrub("x Y2/uVCX:f8Kq2mLp7Vn4Rt8Zw3Yb6Hc1Jd5Fg0Qa y"), "x [REDACTED]");
         assert!(!d().scrub("card 4111 1111 1111 1111 ok").contains("4111"));
     }
 }

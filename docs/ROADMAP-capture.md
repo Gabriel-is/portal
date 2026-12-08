@@ -151,6 +151,14 @@ How portal does it:
 
 Phases: (1) manual hotkey recording + local transcript + `listen`; (2) auto-record on app mic use + live captions; (3) ambient mode, profiles, speaker names, translation; (4) Windows parity and retire scribe.
 
+### Privacy by voice (Gabe, 2026-12-08)
+- A spoken phrase turns listening and watching off at once, for example "portal, go dark" or "private for a minute". The phrase can be changed in Settings.
+- It's recognised on the device, from the speech-to-text stream, before anything is buffered or sent. Audio from the trigger onward is dropped, never queued.
+- While dark, the frame shows a clear state ("listening off · watching off · say 'portal, I'm back'"), the mic indicator goes grey, and agents get "user went private" with no content.
+- Coming back needs a separate phrase ("portal, I'm back") or the Watch button. Whatever was said before the trigger stays dropped.
+- Variants: "don't listen" (ears only) and "don't watch" (eyes only).
+- Errs on the side of caution: if the recogniser is unsure whether it heard the off phrase, go dark.
+
 ## 5. Product polish toward a paid release ($5)
 - Signed and notarized macOS build (Apple Developer ID), signed Windows installer.
 - Menu bar / tray icon with the main actions, launch at login.

@@ -19,6 +19,8 @@ pub struct Snip {
     start: Option<Pos2>,
     focused: bool,
     opened: std::time::Instant,
+    /// Shift was held on release: save without redaction, for the user only.
+    raw: bool,
 }
 
 pub enum Outcome {
@@ -39,7 +41,7 @@ impl Snip {
         let origin = Pos2::new(mon.x().map_err(s)? as f32 / k, mon.y().map_err(s)? as f32 / k);
         let size = Vec2::new(mon.width().map_err(s)? as f32 / k, mon.height().map_err(s)? as f32 / k);
         let scale = img.width() as f32 / size.x;
-        Ok(Self { img, tex: None, origin, size, scale, copy_path, start: None, focused: false, opened: std::time::Instant::now() })
+        Ok(Self { img, tex: None, origin, size, scale, copy_path, start: None, focused: false, opened: std::time::Instant::now(), raw: false })
     }
 
     /// Show the selector; returns when the user finishes or cancels.
@@ -107,7 +109,7 @@ impl Snip {
                     }
                     None => {
                         p.rect_filled(full, 0.0, dim);
-                        let hint = if self.copy_path { "Drag to capture · the file path goes on the clipboard · Esc cancels" } else { "Drag to capture · Esc or the shortcut again cancels" };
+                        let hint = if self.copy_path { "Drag to capture · the file path goes on the clipboard · hold Shift when you let go to skip redaction · Esc cancels" } else { "Drag to capture · hold Shift when you let go to skip redaction · Esc or the shortcut again cancels" };
                         let g = p.layout_no_wrap(hint.into(), egui::FontId::proportional(16.0), Color32::WHITE);
                         let at = Pos2::new(full.center().x - g.size().x / 2.0, full.min.y + 60.0);
                         p.rect_filled(Rect::from_min_size(at, g.size()).expand(10.0), 12.0, Color32::from_black_alpha(170));
@@ -119,6 +121,7 @@ impl Snip {
                     }
                 }
                 if released {
+                    self.raw = ui.ctx().input(|i| i.modifiers.shift);
                     out = Some(match sel {
                         Some(r) if r.width() >= 3.0 && r.height() >= 3.0 => Outcome::Done(r.translate(self.origin.to_vec2())),
                         _ => Outcome::Cancel,
@@ -138,7 +141,7 @@ impl Snip {
         let h = ((local.height() * self.scale) as u32).min(self.img.height().saturating_sub(y0)).max(1);
         let mut img = image::imageops::crop_imm(&self.img, x0, y0, w, h).to_image();
         let mut hidden = 0;
-        if cfg.shots.redact {
+        if cfg.shots.redact && !self.raw {
             let unit = if cfg!(target_os = "macos") { 1.0 } else { self.scale };
             let wins = privacy::windows(&cfg.privacy, unit);
             let m = privacy::Mapping { rx: sel.min.x, ry: sel.min.y, sx: self.scale, sy: self.scale, iw: w, ih: h };
@@ -148,6 +151,19 @@ impl Snip {
                 Err(e) if cfg.privacy.fail_closed => return Err(format!("not saved: {e} (redaction is on)")),
                 Err(_) => {}
             }
+        }
+        if self.raw {
+            // Deliberate override: kept out of recent_captures, next_input and annotate.
+            let path = save_as(&img, &cfg, "_unredacted")?;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let what = if self.copy_path {
+                ctx.copy_text(path.display().to_string());
+                "path copied"
+            } else {
+                ctx.copy_image(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()));
+                "image copied"
+            };
+            return Ok(format!("UNREDACTED: saved {name} · {what} · not shared with agents"));
         }
         let path = save(&img, &cfg)?;
         shared.captures.lock().unwrap().push(path.clone());
