@@ -229,6 +229,7 @@ impl App {
         self.shared.watching.store(on, Ordering::Relaxed);
         if !on {
             self.shared.frames.lock().unwrap().clear();
+            self.shared.hidden.lock().unwrap().clear();
         }
     }
 }
@@ -562,7 +563,9 @@ impl eframe::App for App {
         } else if let (Some(e), true) = (&err, watching) {
             (e.clone(), t.watch)
         } else if watching {
-            (if cfg.ui.token_meter { "watching".to_string() } else { format!("watching · ~{} tokens sent", human(tokens)) }, t.text_weak)
+            let n = sh.hidden.lock().unwrap().len();
+            let base = if cfg.ui.token_meter { "watching".to_string() } else { format!("watching · ~{} tokens sent", human(tokens)) };
+            if n > 0 { (format!("{base} · {n} area{} hidden from Claude", if n == 1 { "" } else { "s" }), t.text) } else { (base, t.text_weak) }
         } else {
             ("portal · paused".to_string(), t.text_weak)
         };
@@ -627,6 +630,49 @@ impl eframe::App for App {
             ctx.set_cursor_icon(cursor_for(d));
             if ctx.input(|i| i.pointer.primary_pressed()) {
                 ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
+            }
+        }
+
+        // What the agent can't see: blacked-out areas of the last frame, or the whole frame
+        // when capture is failing. Shown only while watching (otherwise nothing is sent).
+        if watching {
+            if let Some(e) = &err {
+                painter.rect_filled(cap, 0.0, Color32::from_black_alpha(70));
+                let g = painter.layout(format!("Claude can't see this frame\n{e}"), FontId::proportional(15.0), Color32::WHITE, (cap.width() - 48.0).max(120.0));
+                let r = Rect::from_center_size(cap.center(), g.size()).expand(12.0);
+                painter.rect_filled(r, 10.0, Color32::from_black_alpha(200));
+                painter.galley(r.min + Vec2::splat(12.0), g, Color32::WHITE);
+            } else {
+                let areas = sh.hidden.lock().unwrap().clone();
+                let ink = Color32::from_rgb(0xFF, 0xB0, 0x20);
+                for (i, a) in areas.iter().enumerate() {
+                    let r = Rect::from_min_size(
+                        Pos2::new(cap.min.x + a[0] * cap.width(), cap.min.y + a[1] * cap.height()),
+                        Vec2::new(a[2] * cap.width(), a[3] * cap.height()),
+                    )
+                    .intersect(cap);
+                    if r.width() < 2.0 || r.height() < 2.0 {
+                        continue;
+                    }
+                    painter.rect_stroke(r, 2.0, Stroke::new(1.5, ink.gamma_multiply(0.9)), StrokeKind::Inside);
+                    // Light diagonal hatching, so the content under it stays readable for the user.
+                    let hatch = painter.with_clip_rect(r);
+                    let step = 10.0;
+                    let mut d = -r.height();
+                    while d < r.width() {
+                        hatch.line_segment(
+                            [Pos2::new(r.min.x + d, r.max.y), Pos2::new(r.min.x + d + r.height(), r.min.y)],
+                            Stroke::new(1.0, ink.gamma_multiply(0.35)),
+                        );
+                        d += step;
+                    }
+                    if i == 0 {
+                        let g = painter.layout_no_wrap("hidden from Claude".into(), FontId::proportional(11.5), Color32::BLACK);
+                        let at = Pos2::new(r.max.x - g.size().x - 6.0, r.min.y + 2.0).max(Pos2::new(r.min.x + 2.0, cap.min.y));
+                        painter.rect_filled(Rect::from_min_size(at, g.size()).expand(3.0), 4.0, ink);
+                        painter.galley(at, g, Color32::BLACK);
+                    }
+                }
             }
         }
 

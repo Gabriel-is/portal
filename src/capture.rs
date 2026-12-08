@@ -192,6 +192,7 @@ fn process(shared: &Shared, region: Region, mut img: RgbaImage) -> Result<(), St
         }
     }
 
+    let original = img.clone();
     // 1. Black out blocked apps.
     let wins = privacy::windows(&cfg.privacy, unit(&region));
     let m = Mapping {
@@ -231,6 +232,10 @@ fn process(shared: &Shared, region: Region, mut img: RgbaImage) -> Result<(), St
     } else {
         (None, 0)
     };
+
+    *shared.hidden.lock().unwrap() = hidden_areas(&original, &img);
+    drop(original);
+    shared.repaint();
 
     // 3. Shrink and encode.
     let mut img = DynamicImage::ImageRgba8(img);
@@ -346,4 +351,73 @@ fn changed(a: &[u8], b: &[u8]) -> bool {
         }
     }
     cells >= 1 || total as f32 / a.len() as f32 > 0.8
+}
+
+/// Rectangles (fractions of the frame) where `after` differs from `before`: the parts
+/// redaction blacked out. Coarse 8 px cells, merged into horizontal runs, then stacked.
+pub fn hidden_areas(before: &RgbaImage, after: &RgbaImage) -> Vec<[f32; 4]> {
+    const C: u32 = 8;
+    let (w, h) = (after.width(), after.height());
+    if before.dimensions() != (w, h) || w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let (cw, ch) = (w.div_ceil(C), h.div_ceil(C));
+    let cell = |cx: u32, cy: u32| {
+        let (x1, y1) = (((cx + 1) * C).min(w), ((cy + 1) * C).min(h));
+        (cy * C..y1).step_by(2).any(|y| (cx * C..x1).step_by(2).any(|x| before.get_pixel(x, y) != after.get_pixel(x, y)))
+    };
+    // (x0, x1, y0, y1) in cells; a run continues a rect when the row above had the same span.
+    let mut done: Vec<(u32, u32, u32, u32)> = Vec::new();
+    let mut open: Vec<(u32, u32, u32, u32)> = Vec::new();
+    for cy in 0..ch {
+        let mut runs = Vec::new();
+        let mut cx = 0;
+        while cx < cw {
+            if cell(cx, cy) {
+                let s = cx;
+                while cx < cw && cell(cx, cy) {
+                    cx += 1;
+                }
+                runs.push((s, cx));
+            } else {
+                cx += 1;
+            }
+        }
+        let mut next = Vec::new();
+        for (a, b) in runs {
+            if let Some(i) = open.iter().position(|r| r.0.abs_diff(a) <= 1 && r.1.abs_diff(b) <= 1) {
+                let r = open.swap_remove(i);
+                next.push((r.0.min(a), r.1.max(b), r.2, cy + 1));
+            } else {
+                next.push((a, b, cy, cy + 1));
+            }
+        }
+        done.append(&mut open);
+        open = next;
+    }
+    done.append(&mut open);
+    done.sort_by_key(|r| std::cmp::Reverse((r.1 - r.0) * (r.3 - r.2)));
+    done.truncate(40);
+    let (fw, fh) = (w as f32, h as f32);
+    done.into_iter()
+        .map(|(x0, x1, y0, y1)| {
+            let (x0, y0) = ((x0 * C) as f32, (y0 * C) as f32);
+            let (x1, y1) = (((x1 * C).min(w)) as f32, ((y1 * C).min(h)) as f32);
+            [x0 / fw, y0 / fh, (x1 - x0) / fw, (y1 - y0) / fh]
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    #[test]
+    fn finds_blacked_out_bars() {
+        let a = image::RgbaImage::from_pixel(200, 100, image::Rgba([250, 250, 250, 255]));
+        let mut b = a.clone();
+        crate::privacy::fill(&mut b, 20, 10, 200, 30, image::Rgba([0, 0, 0, 255]));
+        crate::privacy::fill(&mut b, 0, 60, 50, 90, image::Rgba([0, 0, 0, 255]));
+        let r = super::hidden_areas(&a, &b);
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert!(super::hidden_areas(&a, &a).is_empty());
+    }
 }

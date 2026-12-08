@@ -157,6 +157,9 @@ pub struct Shared {
     pub pending: Mutex<Option<Pending>>,
     pub decided: Condvar,
     pub update: Mutex<crate::update::Status>,
+    /// Parts of the last frame that were blacked out before reaching the agent, as
+    /// fractions of the frame (x, y, w, h). Drawn on the overlay so the user knows.
+    pub hidden: Mutex<Vec<[f32; 4]>>,
 }
 
 impl Shared {
@@ -189,6 +192,7 @@ impl Shared {
             pending: Mutex::new(None),
             decided: Condvar::new(),
             update: Mutex::new(Default::default()),
+            hidden: Mutex::new(Vec::new()),
         }
     }
 
