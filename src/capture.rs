@@ -303,7 +303,9 @@ pub fn redact_secrets(img: &mut RgbaImage, cfg: &crate::config::Config, det: &pr
                     bottom = bottom.max(o.y + o.h);
                 }
             }
-            let pad = (l.h * 0.3).max(3.0);
+            // Generous: Vision's boxes for digit-only text can sit tight or a little high,
+            // which left the lower half of a card number visible.
+            let pad = (l.h * 0.6).max(4.0);
             privacy::fill(
                 img,
                 (l.x - pad).max(0.0) as u32,

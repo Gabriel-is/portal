@@ -109,3 +109,4 @@ impl Hotkeys {
         self.applied = Some(key);
     }
 }
+
