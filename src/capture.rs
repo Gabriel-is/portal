@@ -269,8 +269,20 @@ pub fn redact_secrets(img: &mut RgbaImage, cfg: &crate::config::Config, det: &pr
     let mut hidden = 0;
     let mut out = Vec::with_capacity(lines.len());
     let width = img.width() as f32;
-    for l in &lines {
-        if det.is_secret(&l.text) {
+    let secret: Vec<bool> = lines.iter().map(|l| det.is_secret(&l.text)).collect();
+    // Anything to the right of a secret on the same row is blacked out in the image too,
+    // so keep the text output consistent with it.
+    let covered: Vec<bool> = lines.iter().enumerate().map(|(i, l)| {
+        secret[i] || lines.iter().enumerate().any(|(j, s)| {
+            secret[j] && l.x >= s.x && (l.y + l.h).min(s.y + s.h) - l.y.max(s.y) > 0.5 * l.h.min(s.h)
+        })
+    }).collect();
+    for (i, l) in lines.iter().enumerate() {
+        if covered[i] && !secret[i] {
+            out.push("[REDACTED]".into());
+            continue;
+        }
+        if secret[i] {
             hidden += 1;
             // OCR can split one visual line into pieces and report a box that's shorter than
             // the text, so cover from the line's start to the right edge of the image, and

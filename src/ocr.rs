@@ -13,7 +13,53 @@ pub struct Line {
 
 /// Recognise text in an RGBA image. `Err` means OCR is unavailable or failed.
 pub fn recognize(img: &image::RgbaImage, accurate: bool) -> Result<Vec<Line>, String> {
-    imp::recognize(img, accurate)
+    // OCR engines shrink big images internally, and normal-sized text on a wide frame
+    // (two monitors) then disappears: nothing is read, so nothing is hidden. Read big
+    // frames in overlapping tiles; a line up to STRIDE wide always fits whole in one tile.
+    const TILE: u32 = 1024;
+    const STRIDE: u32 = 512;
+    let (w, h) = (img.width(), img.height());
+    if w <= 1600 && h <= 1600 {
+        return imp::recognize(img, accurate);
+    }
+    let starts = |len: u32| -> Vec<u32> {
+        if len <= TILE {
+            return vec![0];
+        }
+        let mut v: Vec<u32> = (0..).map(|i| i * STRIDE).take_while(|&x| x + TILE < len).collect();
+        v.push(len - TILE);
+        v
+    };
+    let mut out: Vec<Line> = vec![];
+    for &y in &starts(h) {
+        for &x in &starts(w) {
+            let tile = image::imageops::crop_imm(img, x, y, TILE.min(w - x), TILE.min(h - y)).to_image();
+            for mut l in imp::recognize(&tile, accurate)? {
+                l.x += x as f32;
+                l.y += y as f32;
+                out.push(l);
+            }
+        }
+    }
+    Ok(dedupe(out))
+}
+
+/// Drop lines that another line on the same row already covers (tile overlaps read the
+/// same text twice, or a cut-off piece of it).
+fn dedupe(mut lines: Vec<Line>) -> Vec<Line> {
+    lines.sort_by(|a, b| b.text.len().cmp(&a.text.len()));
+    let mut keep: Vec<Line> = vec![];
+    for l in lines {
+        let covered = keep.iter().any(|k| {
+            let overlap = (k.y + k.h).min(l.y + l.h) - k.y.max(l.y);
+            overlap > 0.5 * l.h.min(k.h) && l.x >= k.x - 8.0 && l.x + l.w <= k.x + k.w + 8.0 && k.text.contains(l.text.trim())
+        });
+        if !covered {
+            keep.push(l);
+        }
+    }
+    keep.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+    keep
 }
 
 /// The mouse position in screen points (top-left origin), if the platform tells us.
@@ -67,6 +113,9 @@ mod imp {
             });
             // Secrets aren't dictionary words; correction would "fix" them.
             req.setUsesLanguageCorrection(false);
+            // Vision skips text shorter than 1/32 of the image height by default, which on a
+            // wide frame is every normal-sized line. Read text down to ~6 px.
+            req.setMinimumTextHeight((6.0 / h as f32).min(0.03125));
             let opts = NSDictionary::new();
             let handler = VNImageRequestHandler::initWithCGImage_options(VNImageRequestHandler::alloc(), &cg, &opts);
             let as_req: &VNRequest = &req;

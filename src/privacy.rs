@@ -88,7 +88,10 @@ fn token_sep(c: char) -> bool {
 /// Long random-looking strings: API keys and tokens without a known prefix.
 fn high_entropy(t: &str) -> bool {
     let t = t.trim_matches(|c: char| c == '.' || c == '=');
-    if t.chars().count() < 20 || !t.chars().all(|c| c.is_alphanumeric() || "_-+=/.".contains(c)) {
+    let n = t.chars().count();
+    // OCR misreads a few characters as symbols (f → †); tolerate up to 1 in 10.
+    let odd = t.chars().filter(|&c| !(c.is_alphanumeric() || "_-+=/.".contains(c))).count();
+    if n < 20 || odd * 10 > n {
         return false;
     }
     // JWTs and dotted tokens: judge each part (domain names have short parts).
@@ -141,9 +144,11 @@ fn random_run(t: &str) -> bool {
 /// Card-number-shaped digit runs (13–19 digits, spaces or dashes allowed) that pass the Luhn check.
 fn card_number(text: &str) -> bool {
     let re = card_re();
+    let luhn = |d: &[u32]| (13..=19).contains(&d.len()) && d.iter().rev().enumerate().map(|(i, &x)| if i % 2 == 1 { let y = x * 2; if y > 9 { y - 9 } else { y } } else { x }).sum::<u32>() % 10 == 0;
     re.find_iter(text).any(|m| {
-        let d: Vec<u32> = m.as_str().chars().filter_map(|c| c.to_digit(10)).collect();
-        (13..=19).contains(&d.len()) && d.iter().rev().enumerate().map(|(i, &x)| if i % 2 == 1 { let y = x * 2; if y > 9 { y - 9 } else { y } } else { x }).sum::<u32>() % 10 == 0
+        // Try every run of whole digit groups: "5  4111 1111 1111 1111" has a line number in front.
+        let groups: Vec<Vec<u32>> = m.as_str().split([' ', '-']).filter(|g| !g.is_empty()).map(|g| g.chars().filter_map(|c| c.to_digit(10)).collect()).collect();
+        (0..groups.len()).any(|i| (i + 1..=groups.len()).any(|j| luhn(&groups[i..j].concat())))
     })
 }
 
@@ -302,6 +307,8 @@ mod tests {
             "5  y8hc8fP8Z6s5axgX46X1fwVqV91wZKS+KBZ2tEGZVojяp3AyZ00MKLE5PeeyRF6i",
             "IByZP8dzGMOuCpOdpuDgTWcyjRMaGdErq9blvW3Umdm",
             "4111 1111 1111 1111 exp 12/29",
+            "5  4111 1111 1111 1111 exp 12/29",
+            "4 k9J†2LmQ8vRt4XyZ1aBcDeFgHiJkLmNoPqRsTuVwXyZ0+/12aB",
         ] {
             assert!(d().is_secret(s), "missed: {s}");
         }
