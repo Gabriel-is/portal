@@ -56,6 +56,26 @@ Phases: (1) push-to-talk utterances with frame attached + `next_input`/`inputs` 
 - Output settings: folder (default `~/Pictures/portal`), filename pattern (`{date}_{time}_{app}`), PNG/JPEG/WebP, **expiration** (auto-delete after N days; a sweep at launch and every hour), whether redaction applies to saved files (default on).
 - Toast after capture: thumbnail plus the path, with Copy / Open / Delete.
 
+## 1b. Window mode and "Portal an app" (next build after the reset; merges parts of 2 and 4a)
+
+Problem today: portal is one window made of a title bar plus the capture area. The bar takes space above what you capture, so an app that reaches the top of the screen (or the bottom, under the Dock) can't be fully framed; the bar would have to sit under the menu bar.
+
+Fix, in two parts:
+
+1. **Window mode** (the main answer). Instead of capturing a screen rectangle, portal captures the app's window directly (xcap `Window::capture_image`; ScreenCaptureKit later). That gets every pixel of the app, edge to edge, even when it touches the top or bottom of the screen or is partly covered by another window. portal's own UI is never in the picture because it isn't part of that window.
+   - The indicator is a click-through glow drawn just outside the app's edge where there's room, and a thin line on the app's outermost pixels where there isn't (screen edge, fullscreen). It never covers content.
+   - Controls move to a small pill docked to the app's top edge: outside when there's room, otherwise tucked into a top corner, fading while you're not near it. Drag it anywhere. Watch/Pause, Settings and Close live there.
+   - The border and pill follow the window as it moves and resizes (poll about 10 times a second), hide when it's minimized or on another Space, and come back with it.
+2. **Region mode keeps working** for "this part of the screen", with one improvement: the title bar flips below the frame when the frame touches the top of the screen, and turns into the same floating pill when there's no room either way. So region mode can also reach every edge.
+
+**Portal an app (the picker).** A "Portal an app" button in the title bar (and a hotkey) opens a picker card:
+- Every window on the current desktop/Space, grouped by app, with a small live thumbnail, the app name and the title (titles only if you allow them). Blocked apps aren't listed. Tiny windows, system UI and portal itself are left out.
+- Tick one or several, then press "Portal these". Each becomes its own portal with its own border, pill and Watch toggle; "Pause all" stays one keystroke.
+- Also "Snap the frame to this window": resize the region frame onto a window once, without following it.
+- Agents see each portal as a source: `portals` lists them (id, app, title if allowed, watching or not); `look`, `recent`, `wait_for_change`, `annotate` and `save_frame` take an optional `portal` id; `wait_for_change {any: true}` returns the first one that changes. Only the user adds or removes portals.
+
+Platform notes: macOS can capture covered windows but not minimized ones or ones on another Space (the picker says so). Windows uses Windows Graphics Capture per window; Windows 11 can hide its yellow capture border, Windows 10 can't.
+
 ## 2. Frame placement
 - Snap to a window (pick a window; the frame follows it as it moves and resizes; xcap window bounds).
 - Never draw outside the screen or over the app's content: when a framed app touches a display edge (or fills the screen), the frame moves inside and becomes a thin inset line or corner brackets on the app's own edge, and the title bar becomes a small floating pill, so the recording is obvious without covering anything in the app. Same rule for scribe-style app frames (section 4d).
