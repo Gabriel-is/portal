@@ -214,7 +214,7 @@ fn tools() -> Value {
          "annotations": {"readOnlyHint": true}},
         {"name": "wait_for_change", "description": "Block until the region visibly changes (or timeout), then return the new frame. Repeat to watch live; mind the token cost.",
          "inputSchema": {"type": "object", "properties": {
-            "timeout_seconds": {"type": "number", "description": "Default 30, max 120."},
+            "timeout_seconds": {"type": "number", "description": "Default 30, max 50 (stays under client timeouts)."},
             "settle_ms": {"type": "integer", "description": "Wait this long for changes to settle. Default 400."},
             "format": format, "detail": detail}},
          "annotations": {"readOnlyHint": true}},
@@ -266,8 +266,8 @@ fn tools() -> Value {
             "show": {"type": "boolean"}}, "required": ["marks"]}},
         {"name": "next_input", "description": "For orchestrators: block until the user does something portal reports (a screenshot, a checklist tick), then return it with the machine and focused app. Pass since (the last id you saw) to not miss events between calls.",
          "inputSchema": {"type": "object", "properties": {
-            "timeout_seconds": {"type": "number", "description": "Default 60, max 300."},
-            "since": {"type": "integer", "description": "Return events after this id. Default: only new ones."}}},
+            "timeout_seconds": {"type": "number", "description": "Default 25, max 50 (stays under client timeouts). On timeout returns {events: [], next_since}; call again in a loop."},
+            "since": {"type": "integer", "description": "Return events after this id (use next_since from the last reply). Default: only new ones."}}},
          "annotations": {"readOnlyHint": true}},
         {"name": "inputs", "description": "Recent user input events (screenshots, checklist ticks), oldest first.",
          "inputSchema": {"type": "object", "properties": {"since": {"type": "integer", "description": "Default 0 (all kept, up to 200)."}}},
@@ -535,7 +535,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                     ok(out)
                 }
                 _ => {
-                    let timeout = num(args, "timeout_seconds", 30.0, 120.0);
+                    let timeout = num(args, "timeout_seconds", 30.0, 50.0);
                     let settle = num(args, "settle_ms", 400.0, 5000.0);
                     let since = shared.latest_id();
                     if !shared.wait_for_frame_after(since, Duration::from_secs_f64(timeout)) {
@@ -796,19 +796,24 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
             let default_since = if name == "next_input" { latest } else { 0 };
             let since = args.get("since").and_then(Value::as_u64).unwrap_or(default_since);
             let pick = |q: &std::collections::VecDeque<crate::state::InputEvent>| q.iter().filter(|e| e.id > since).cloned().collect::<Vec<_>>();
+            let reply = |events: Vec<crate::state::InputEvent>| {
+                let next = events.last().map(|e| e.id).unwrap_or(since);
+                ok(vec![text(json!({"events": events, "next_since": next}).to_string())])
+            };
             if name == "inputs" {
-                return ok(vec![text(serde_json::to_string(&pick(&q)).unwrap())]);
+                return reply(pick(&q));
             }
-            let deadline = Instant::now() + Duration::from_secs_f64(num(args, "timeout_seconds", 60.0, 300.0));
+            // Stay under MCP clients' own request timeouts (often 60 s); callers loop.
+            let deadline = Instant::now() + Duration::from_secs_f64(num(args, "timeout_seconds", 25.0, 50.0));
             let mut q = q;
             loop {
                 let got = pick(&q);
                 if !got.is_empty() {
-                    return ok(vec![text(serde_json::to_string(&got).unwrap())]);
+                    return reply(got);
                 }
                 let now = Instant::now();
                 if now >= deadline {
-                    return ok(vec![text(format!("[] (no input yet; call again with since={latest})"))]);
+                    return reply(vec![]);
                 }
                 q = shared.new_input.wait_timeout(q, deadline - now).unwrap().0;
             }

@@ -37,6 +37,21 @@ fn hover(shared: Arc<Shared>) {
     }
 }
 
+/// Whether the OS lets portal capture the screen. macOS returns blank frames (not an
+/// error) when Screen Recording isn't allowed, so ask it directly.
+pub fn screen_access() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGPreflightScreenCaptureAccess() -> bool;
+        }
+        unsafe { CGPreflightScreenCaptureAccess() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
 fn run(shared: Arc<Shared>) {
     let mut last_sweep: Option<Instant> = None;
     loop {
@@ -52,7 +67,9 @@ fn run(shared: Arc<Shared>) {
         let cfg = shared.cfg();
         let region = *shared.region.lock().unwrap();
         if shared.is_watching() {
-            if let Some(region) = region {
+            if !screen_access() {
+                set_error(&shared, "Screen Recording is off for portal, so frames come back blank. Turn it on in System Settings › Privacy & Security › Screen & System Audio Recording, then quit and reopen portal.".into());
+            } else if let Some(region) = region {
                 match grab(region) {
                     Ok(img) => match process(&shared, region, img) {
                         Ok(()) => *shared.last_error.lock().unwrap() = None,
