@@ -38,6 +38,15 @@ Safety:
 - Visible indicators for listening and sending; a hotkey mutes all input at once.
 - Text from the screen or speech is content, never instructions to the orchestrator about permissions.
 
+Multiple machines and the phone:
+- Every machine can run an active portal at once (Mini, MacBook, PC). Each registers on the bus with its machine name; events carry the machine, and replies go to the portal the user is at (the one with the latest input) unless a session names one.
+- The phone is an input too: a small web page or PWA served through the bus (or the orchestrator) for push-to-talk and photos, so the user can talk on the phone while sessions see the desktop portals.
+
+Structured images (token-efficient transport):
+- Besides JPEG, a frame or screenshot can be sent as compact structured data: OCR lines with boxes, UI elements (accessibility tree on macOS/Windows where available), regions and colours, plus a tiny thumbnail. Often a few hundred tokens instead of 1,000+, and it diffs well between frames.
+- Research open projects first and borrow the best: Microsoft OmniParser (screen to structured UI elements), accessibility-tree screen readers, and the screenshot-to-JSON/semantic-snapshot tools from agent frameworks. Pick by speed on a laptop and license (MIT/Apache).
+- `format: "structured"` on look/recent/annotate, and the default for bus transport, with the image fetchable by handle when needed.
+
 Phases: (1) push-to-talk utterances with frame attached + `next_input`/`inputs` tools + `show_note`; (2) bus adapter (2b) with attachment upload + routed replies labelled by session; (3) context keys and the map overlay, correction by voice; (4) wake word, TTS replies, selection hotkey.
 
 ## 1. Quick capture hotkeys (do first: the daily ShareX workflow)

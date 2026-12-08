@@ -52,6 +52,9 @@ While watching, the frame is red and clicks pass through the inside to your apps
 | `pause`, `status` | |
 | `save_frame` | save the current filtered frame to your screenshot folder |
 | `recent_captures` | paths of your latest screenshots |
+| `show_checklist`, `update_checklist`, `checklist_status`, `show_note`, `clear_overlay` | a floating card beside the frame: steps you tick, or the agent ticks as it watches |
+| `annotate` | the agent marks up a frame or screenshot and saves an annotated copy |
+| `next_input`, `inputs` | for an orchestrator agent: your screenshots and ticks as input events |
 
 It also provides the `setup` and `watch` prompts (slash commands in Claude Code), the `portal://skill` and `portal://config` resources, and server instructions that every MCP client receives on connect. `portal skill` prints the full skill.
 

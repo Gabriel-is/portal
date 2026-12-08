@@ -1,7 +1,7 @@
 //! MCP server (Streamable HTTP, JSON responses) exposing the watched region to any MCP client.
 
 use crate::config::{self, Config};
-use crate::state::{Frame, Marker, Pending, Shared};
+use crate::state::{Checklist, Frame, Marker, Pending, Shared, Step};
 use base64::Engine;
 use image::imageops::FilterType;
 use serde_json::{Value, json};
@@ -238,6 +238,39 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {}}},
         {"name": "recent_captures", "description": "Paths of the user's latest portal screenshots (Alt+Enter and friends), newest first, with age. Paths only; open a file with your own tools if the user wants you to.",
          "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "description": "Default 10, max 50."}}},
+         "annotations": {"readOnlyHint": true}},
+        {"name": "show_checklist", "description": "Show the user a checklist in a floating card beside the frame (e.g. test steps). mode manual: the user ticks steps. mode auto: you tick them with update_checklist as you watch; the user can still change any step and their choice wins. Replaces any current checklist.",
+         "inputSchema": {"type": "object", "properties": {
+            "title": {"type": "string"},
+            "steps": {"type": "array", "items": {"type": "object", "properties": {"text": {"type": "string"}, "detail": {"type": "string"}}, "required": ["text"]}},
+            "mode": {"type": "string", "enum": ["manual", "auto"], "description": "Default manual."}}, "required": ["title", "steps"]}},
+        {"name": "update_checklist", "description": "Set one step's state (1-based). Steps the user has set themselves are left alone unless force is true.",
+         "inputSchema": {"type": "object", "properties": {
+            "step": {"type": "integer"}, "state": {"type": "string", "enum": ["pending", "active", "pass", "fail", "skip"]},
+            "note": {"type": "string", "description": "Shown under the step, e.g. why it failed."}, "force": {"type": "boolean"}}, "required": ["step", "state"]}},
+        {"name": "checklist_status", "description": "The current checklist with each step's state, who set it, and notes. Use next_input to wait for the user's ticks.",
+         "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": true}},
+        {"name": "show_note", "description": "Show the user a short note in the floating card (instructions, a summary, a question). Plain text.",
+         "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "seconds": {"type": "number", "description": "Hide after this long; default stays until closed."}}, "required": ["text"]}},
+        {"name": "clear_overlay", "description": "Close the checklist/note card and remove markers.",
+         "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "annotate", "description": "Draw marks on a copy of the current frame or one of the user's screenshots and save it as a new file (the original is untouched). Coordinates are image pixels of that image (for the frame: the image look returned). show: true also draws boxes on screen for a few seconds (frame only). Returns the new path.",
+         "inputSchema": {"type": "object", "properties": {
+            "source": {"type": "string", "description": "\"frame\" (default) or a path from recent_captures."},
+            "marks": {"type": "array", "items": {"type": "object", "properties": {
+                "type": {"type": "string", "enum": ["box", "arrow", "circle", "highlight", "text", "number", "blur"]},
+                "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"},
+                "x2": {"type": "number", "description": "arrow end"}, "y2": {"type": "number"},
+                "text": {"type": "string", "description": "label; for number, the digit (default its order)"},
+                "color": {"type": "string", "description": "#RRGGBB, default red"}}, "required": ["type", "x", "y"]}},
+            "show": {"type": "boolean"}}, "required": ["marks"]}},
+        {"name": "next_input", "description": "For orchestrators: block until the user does something portal reports (a screenshot, a checklist tick), then return it with the machine and focused app. Pass since (the last id you saw) to not miss events between calls.",
+         "inputSchema": {"type": "object", "properties": {
+            "timeout_seconds": {"type": "number", "description": "Default 60, max 300."},
+            "since": {"type": "integer", "description": "Return events after this id. Default: only new ones."}}},
+         "annotations": {"readOnlyHint": true}},
+        {"name": "inputs", "description": "Recent user input events (screenshots, checklist ticks), oldest first.",
+         "inputSchema": {"type": "object", "properties": {"since": {"type": "integer", "description": "Default 0 (all kept, up to 200)."}}},
          "annotations": {"readOnlyHint": true}},
         {"name": "status", "description": "Whether portal is capturing, the region, buffered frames, and any capture error.",
          "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": true}}
@@ -555,6 +588,8 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
             shared.overlay.lock().unwrap().markers.push(Marker {
                 fx: (x / w as f64).clamp(0.0, 1.0) as f32,
                 fy: (y / h as f64).clamp(0.0, 1.0) as f32,
+                fw: 0.0,
+                fh: 0.0,
                 label: arg(args, "label", "").chars().take(80).collect(),
                 until: Instant::now() + Duration::from_secs_f64(secs),
             });
@@ -635,6 +670,148 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 "redacting_secrets": cfg.privacy.redact_secrets,
                 "blocked_apps": cfg.privacy.blocked_apps,
             }).to_string())])
+        }
+        "show_checklist" => {
+            let steps: Vec<Step> = args.get("steps").and_then(Value::as_array).map(|a| a.iter().take(40).filter_map(|s| {
+                let text = s.get("text").and_then(Value::as_str)?.chars().take(200).collect();
+                let detail = s.get("detail").and_then(Value::as_str).unwrap_or("").chars().take(300).collect();
+                Some(Step { text, detail, state: "pending".into(), note: String::new(), by_user: false })
+            }).collect()).unwrap_or_default();
+            if steps.is_empty() {
+                return fail("give at least one step with text");
+            }
+            let mode = if arg(args, "mode", "manual") == "auto" { "auto" } else { "manual" };
+            let n = steps.len();
+            let mut cards = shared.cards.lock().unwrap();
+            cards.checklist = Some(Checklist { title: arg(args, "title", "Checklist").chars().take(80).collect(), mode: mode.into(), steps });
+            drop(cards);
+            shared.repaint();
+            ok(vec![text(format!("Showing {n} steps ({mode}). Wait for the user's ticks with next_input."))])
+        }
+        "update_checklist" => {
+            let step = args.get("step").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let state = arg(args, "state", "pending");
+            if !["pending", "active", "pass", "fail", "skip"].contains(&state) {
+                return fail("state must be pending, active, pass, fail or skip");
+            }
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+            let mut cards = shared.cards.lock().unwrap();
+            let Some(c) = cards.checklist.as_mut() else { return fail("no checklist is showing") };
+            if state == "active" {
+                for s in c.steps.iter_mut().filter(|s| s.state == "active") {
+                    s.state = "pending".into();
+                }
+            }
+            let Some(s) = step.checked_sub(1).and_then(|i| c.steps.get_mut(i)) else { return fail(format!("step must be 1 to {}", c.steps.len())) };
+            if s.by_user && !force {
+                return ok(vec![text(format!("Left alone: the user set step {step} to {}.", s.state))]);
+            }
+            s.state = state.into();
+            if let Some(n) = args.get("note").and_then(Value::as_str) {
+                s.note = n.chars().take(300).collect();
+            }
+            drop(cards);
+            shared.repaint();
+            ok(vec![text("updated")])
+        }
+        "checklist_status" => match shared.cards.lock().unwrap().checklist.as_ref() {
+            Some(c) => ok(vec![text(serde_json::to_string(c).unwrap())]),
+            None => ok(vec![text("no checklist is showing")]),
+        },
+        "show_note" => {
+            let body: String = arg(args, "text", "").chars().take(2000).collect();
+            if body.is_empty() {
+                return fail("text is required");
+            }
+            let until = args.get("seconds").and_then(Value::as_f64).map(|s| Instant::now() + Duration::from_secs_f64(s.clamp(1.0, 3600.0)));
+            shared.cards.lock().unwrap().note = Some((body, until));
+            shared.repaint();
+            ok(vec![text("shown")])
+        }
+        "clear_overlay" => {
+            let mut cards = shared.cards.lock().unwrap();
+            cards.checklist = None;
+            cards.note = None;
+            drop(cards);
+            shared.overlay.lock().unwrap().markers.clear();
+            shared.repaint();
+            ok(vec![text("cleared")])
+        }
+        "annotate" => {
+            let marks = match crate::annotate::parse(args.get("marks").unwrap_or(&Value::Null)) {
+                Ok(m) => m,
+                Err(e) => return fail(e),
+            };
+            let source = arg(args, "source", "frame");
+            let mut img = if source == "frame" {
+                if let Some(e) = not_watching(shared) {
+                    return e;
+                }
+                let Some(jpeg) = shared.frames.lock().unwrap().back().map(|f| f.jpeg.clone()) else { return fail("no frame yet") };
+                match image::load_from_memory(&jpeg) {
+                    Ok(i) => i.to_rgba8(),
+                    Err(e) => return fail(format!("couldn't decode the frame: {e}")),
+                }
+            } else {
+                // Only the user's portal screenshots, never arbitrary files.
+                let dir = cfg.shots.dir().canonicalize().unwrap_or_default();
+                let p = std::path::Path::new(source).canonicalize().map_err(|e| e.to_string());
+                match p {
+                    Ok(p) if p.starts_with(&dir) && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("portal_")) => match image::open(&p) {
+                        Ok(i) => i.to_rgba8(),
+                        Err(e) => return fail(format!("can't open {}: {e}", p.display())),
+                    },
+                    Ok(_) => return fail("source must be \"frame\" or a portal screenshot from recent_captures"),
+                    Err(e) => return fail(format!("can't find {source}: {e}")),
+                }
+            };
+            if source == "frame" && args.get("show").and_then(Value::as_bool).unwrap_or(false) {
+                let (w, h) = (img.width() as f32, img.height() as f32);
+                let until = Instant::now() + Duration::from_secs(10);
+                let mut ov = shared.overlay.lock().unwrap();
+                for m in &marks {
+                    let boxed = matches!(m.kind.as_str(), "box" | "circle" | "highlight" | "blur");
+                    let (px, py) = if m.kind == "arrow" { (m.x2, m.y2) } else { (m.x, m.y) };
+                    ov.markers.push(Marker {
+                        fx: (px / w).clamp(0.0, 1.0), fy: (py / h).clamp(0.0, 1.0),
+                        fw: if boxed { (m.w / w).clamp(0.0, 1.0) } else { 0.0 }, fh: if boxed { (m.h / h).clamp(0.0, 1.0) } else { 0.0 },
+                        label: m.text.clone(), until,
+                    });
+                }
+                drop(ov);
+                shared.repaint();
+            }
+            crate::annotate::render(&mut img, &marks);
+            match crate::snip::save_as(&img, &cfg, "_annotated") {
+                Ok(path) => {
+                    shared.captures.lock().unwrap().push(path.clone());
+                    ok(vec![text(path.display().to_string())])
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "next_input" | "inputs" => {
+            let q = shared.inputs.lock().unwrap();
+            let latest = q.back().map(|e| e.id).unwrap_or(0);
+            let default_since = if name == "next_input" { latest } else { 0 };
+            let since = args.get("since").and_then(Value::as_u64).unwrap_or(default_since);
+            let pick = |q: &std::collections::VecDeque<crate::state::InputEvent>| q.iter().filter(|e| e.id > since).cloned().collect::<Vec<_>>();
+            if name == "inputs" {
+                return ok(vec![text(serde_json::to_string(&pick(&q)).unwrap())]);
+            }
+            let deadline = Instant::now() + Duration::from_secs_f64(num(args, "timeout_seconds", 60.0, 300.0));
+            let mut q = q;
+            loop {
+                let got = pick(&q);
+                if !got.is_empty() {
+                    return ok(vec![text(serde_json::to_string(&got).unwrap())]);
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    return ok(vec![text(format!("[] (no input yet; call again with since={latest})"))]);
+                }
+                q = shared.new_input.wait_timeout(q, deadline - now).unwrap().0;
+            }
         }
         "save_frame" => {
             if let Some(e) = not_watching(shared) {

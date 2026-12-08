@@ -151,6 +151,7 @@ impl Snip {
         }
         let path = save(&img, &cfg)?;
         shared.captures.lock().unwrap().push(path.clone());
+        shared.push_input("screenshot", format!("{w}×{h} screenshot{}", if hidden > 0 { format!(", {hidden} area(s) hidden") } else { String::new() }), Some(path.display().to_string()));
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let what = if self.copy_path {
             ctx.copy_text(path.display().to_string());
@@ -179,14 +180,18 @@ fn activate_app() {
 }
 
 pub fn save(img: &RgbaImage, cfg: &Config) -> Result<PathBuf, String> {
+    save_as(img, cfg, "")
+}
+
+pub fn save_as(img: &RgbaImage, cfg: &Config, suffix: &str) -> Result<PathBuf, String> {
     let dir = cfg.shots.dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
     let ext = if cfg.shots.format == "jpg" { "jpg" } else { "png" };
-    let mut path = dir.join(format!("portal_{stamp}.{ext}"));
+    let mut path = dir.join(format!("portal_{stamp}{suffix}.{ext}"));
     let mut n = 2;
     while path.exists() {
-        path = dir.join(format!("portal_{stamp}_{n}.{ext}"));
+        path = dir.join(format!("portal_{stamp}{suffix}_{n}.{ext}"));
         n += 1;
     }
     let res = if ext == "jpg" { image::DynamicImage::ImageRgba8(img.clone()).to_rgb8().save(&path) } else { img.save(&path) };

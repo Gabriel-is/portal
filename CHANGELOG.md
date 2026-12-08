@@ -7,6 +7,9 @@
 - **Private by default.** Screenshots hide secrets and blocked apps, like the live frame does.
 - **Token meter.** The running token estimate sits in the title bar and fills toward your budget. `portal usage` puts it in a terminal or Claude Code status line.
 - **Stronger secret hiding.** A line with a secret is now blacked out to the edge of the frame, even when OCR only sees part of it. Better at JWTs, Slack tokens misread by OCR, bare base64 keys, and card numbers; fewer false alarms on long file paths.
+- **Checklists from your agent.** Test steps appear in a card beside the frame. Tick them yourself, or let the agent tick them as it watches; your ticks win. Copy results in one click.
+- **Your agent can mark up screenshots.** Boxes, arrows, numbered steps, highlights and blur, saved as a new file.
+- **Built for orchestrators.** An agent can wait for what you do (screenshots, ticks) and route it to the right session.
 - **Agents can find them.** Ask "look at my last screenshot" and your agent gets the path.
 
 ## 0.3.0

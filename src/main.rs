@@ -8,6 +8,8 @@ mod ocr;
 mod panel;
 mod privacy;
 mod snip;
+mod cards;
+mod annotate;
 mod state;
 mod stdio;
 mod theme;
@@ -603,6 +605,7 @@ impl eframe::App for App {
                 None => {}
             }
         }
+        cards::show(&ctx, &sh, &t);
         if self.panel.open.is_some() {
             let errs = self.hotkeys.as_ref().map(|h| h.errors.clone()).unwrap_or_default();
             self.panel.show(ui, cap.shrink(8.0), &sh, &t, &errs);
@@ -618,17 +621,21 @@ impl eframe::App for App {
         }
 
         // Markers placed by the agent.
-        let markers: Vec<(Pos2, String)> = sh
+        let markers: Vec<(Pos2, Vec2, String)> = sh
             .overlay
             .lock()
             .unwrap()
             .markers
             .iter()
-            .map(|m| (Pos2::new(cap.min.x + m.fx * cap.width(), cap.min.y + m.fy * cap.height()), m.label.clone()))
+            .map(|m| (Pos2::new(cap.min.x + m.fx * cap.width(), cap.min.y + m.fy * cap.height()), Vec2::new(m.fw * cap.width(), m.fh * cap.height()), m.label.clone()))
             .collect();
-        for (p, label) in &markers {
-            painter.circle_stroke(*p, 16.0, Stroke::new(3.0, t.agent));
-            painter.circle_filled(*p, 3.0, t.agent);
+        for (p, size, label) in &markers {
+            if size.x > 0.0 && size.y > 0.0 {
+                painter.rect_stroke(Rect::from_min_size(*p, *size), 4.0, Stroke::new(3.0, t.agent), egui::StrokeKind::Outside);
+            } else {
+                painter.circle_stroke(*p, 16.0, Stroke::new(3.0, t.agent));
+                painter.circle_filled(*p, 3.0, t.agent);
+            }
             if !label.is_empty() {
                 let galley = painter.layout_no_wrap(label.clone(), FontId::proportional(14.0), Color32::BLACK);
                 let at = *p + Vec2::new(20.0, -10.0);

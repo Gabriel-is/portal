@@ -27,6 +27,10 @@ portal is an overlay window the user places over part of their screen. While it'
 | `get_config` / `set_config` | Read or change settings (JSON merge patch). |
 | `status` | Is it capturing, where, any errors. |
 | `save_frame` | Save the current (filtered) frame to the user's screenshot folder; returns the path. Only while capturing. |
+| `show_checklist`, `update_checklist`, `checklist_status` | A floating checklist beside the frame, e.g. test steps. `manual`: the user ticks. `auto`: you tick pass/fail/skip/active as you watch; the user's own ticks win. |
+| `show_note`, `clear_overlay` | A short note in the same card; close everything. |
+| `annotate` | Boxes, arrows, circles, highlights, text, numbered steps and blur on a copy of the frame or a screenshot; saves `…_annotated.png` and returns the path. `show: true` flashes the boxes on screen. |
+| `next_input`, `inputs` | For orchestrators: block for (or list) what the user did: screenshots, checklist ticks, with machine and focused app. Keep passing `since` so nothing is missed. |
 | `recent_captures` | Paths of the user's latest screenshots, newest first. Paths only: open one with your own tools only if the user asks. |
 
 ## Dig deeper than pixels

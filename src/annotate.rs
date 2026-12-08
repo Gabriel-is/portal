@@ -1,0 +1,150 @@
+//! Agent annotations drawn onto a copy of a frame or screenshot.
+
+use ab_glyph::{FontRef, PxScale};
+use image::{Rgba, RgbaImage};
+use imageproc::drawing::{draw_filled_circle_mut, draw_filled_rect_mut, draw_hollow_circle_mut, draw_line_segment_mut, draw_text_mut, text_size};
+use imageproc::rect::Rect;
+use serde_json::Value;
+
+/// A mark in image pixels.
+pub struct Mark {
+    pub kind: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub text: String,
+    pub color: Rgba<u8>,
+}
+
+pub fn parse(v: &Value) -> Result<Vec<Mark>, String> {
+    let arr = v.as_array().ok_or("marks must be a list")?;
+    if arr.is_empty() || arr.len() > 50 {
+        return Err("give 1 to 50 marks".into());
+    }
+    arr.iter()
+        .map(|m| {
+            let f = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let kind = m.get("type").and_then(Value::as_str).unwrap_or("box").to_string();
+            if !["box", "arrow", "circle", "highlight", "text", "number", "blur"].contains(&kind.as_str()) {
+                return Err(format!("unknown mark type {kind}"));
+            }
+            let rgb = m.get("color").and_then(Value::as_str).and_then(crate::config::parse_hex).unwrap_or([255, 69, 58]);
+            Ok(Mark {
+                kind,
+                x: f("x"), y: f("y"), w: f("w"), h: f("h"), x2: f("x2"), y2: f("y2"),
+                text: m.get("text").and_then(Value::as_str).unwrap_or("").chars().take(120).collect(),
+                color: Rgba([rgb[0], rgb[1], rgb[2], 255]),
+            })
+        })
+        .collect()
+}
+
+fn font_bytes() -> &'static [u8] {
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES.get_or_init(|| {
+        let defs = eframe::egui::FontDefinitions::default();
+        defs.font_data.get("Ubuntu-Light").or_else(|| defs.font_data.values().next()).map(|d| (*d.font).as_ref().to_vec()).unwrap_or_default()
+    })
+}
+
+pub fn render(img: &mut RgbaImage, marks: &[Mark]) {
+    let (iw, ih) = (img.width() as f32, img.height() as f32);
+    let t = (iw.max(ih) / 220.0).clamp(3.0, 10.0) as i32;
+    let mut numbers = 0;
+    let font = FontRef::try_from_slice(font_bytes()).ok();
+    let scale = PxScale::from((iw.max(ih) / 36.0).clamp(16.0, 56.0));
+    for m in marks {
+        let (x, y) = (m.x.clamp(0.0, iw - 1.0), m.y.clamp(0.0, ih - 1.0));
+        let (w, h) = (m.w.clamp(1.0, iw - x), m.h.clamp(1.0, ih - y));
+        match m.kind.as_str() {
+            "box" => {
+                for i in 0..t {
+                    let r = Rect::at(x as i32 - i, y as i32 - i).of_size((w as i32 + 2 * i).max(1) as u32, (h as i32 + 2 * i).max(1) as u32);
+                    imageproc::drawing::draw_hollow_rect_mut(img, r, m.color);
+                }
+            }
+            "circle" => {
+                let (cx, cy, r) = ((x + w / 2.0) as i32, (y + h / 2.0) as i32, (w.max(h) / 2.0) as i32);
+                for i in 0..t {
+                    draw_hollow_circle_mut(img, (cx, cy), r + i, m.color);
+                }
+            }
+            "highlight" => {
+                let a = Rgba([m.color[0], m.color[1], m.color[2], 255]);
+                for py in y as u32..(y + h) as u32 {
+                    for px in x as u32..(x + w) as u32 {
+                        let p = img.get_pixel_mut(px, py);
+                        for c in 0..3 {
+                            p[c] = ((p[c] as u16 * 6 + a[c] as u16 * 4) / 10) as u8;
+                        }
+                    }
+                }
+            }
+            "blur" => {
+                let sub = image::imageops::crop_imm(img, x as u32, y as u32, w as u32, h as u32).to_image();
+                let blurred = imageproc::filter::gaussian_blur_f32(&sub, (w.min(h) / 6.0).max(6.0));
+                image::imageops::replace(img, &blurred, x as i64, y as i64);
+            }
+            "arrow" => {
+                let (x2, y2) = (m.x2.clamp(0.0, iw - 1.0), m.y2.clamp(0.0, ih - 1.0));
+                let (dx, dy) = (x2 - x, y2 - y);
+                let len = (dx * dx + dy * dy).sqrt().max(1.0);
+                let (nx, ny) = (-dy / len, dx / len);
+                for i in -t / 2..=t / 2 {
+                    let o = i as f32;
+                    draw_line_segment_mut(img, (x + nx * o, y + ny * o), (x2 + nx * o, y2 + ny * o), m.color);
+                }
+                let head = (len * 0.25).clamp(10.0, 40.0);
+                for side in [1.0f32, -1.0] {
+                    let (hx, hy) = (x2 - dx / len * head + nx * head * 0.5 * side, y2 - dy / len * head + ny * head * 0.5 * side);
+                    for i in -t / 2..=t / 2 {
+                        let o = i as f32;
+                        draw_line_segment_mut(img, (x2 + nx * o, y2 + ny * o), (hx + nx * o, hy + ny * o), m.color);
+                    }
+                }
+            }
+            "number" => {
+                let r = (scale.y * 0.75) as i32;
+                draw_filled_circle_mut(img, (x as i32, y as i32), r, m.color);
+                if let Some(f) = &font {
+                    numbers += 1;
+                    let label = if m.text.is_empty() { numbers.to_string() } else { m.text.clone() };
+                    let (tw, th) = text_size(scale, f, &label);
+                    draw_text_mut(img, Rgba([255, 255, 255, 255]), x as i32 - tw as i32 / 2, y as i32 - th as i32 / 2 - 2, scale, f, &label);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        // Labels: "text" marks, and any mark that carries text.
+        if let (Some(f), false) = (&font, m.text.is_empty()) {
+            let (tw, th) = text_size(scale, f, &m.text);
+            let (lx, ly) = if m.kind == "text" { (x as i32, y as i32) } else { (x as i32, (y as i32 - th as i32 - 12).max(0)) };
+            draw_filled_rect_mut(img, Rect::at(lx - 6, ly - 4).of_size(tw + 12, th + 10), m.color);
+            draw_text_mut(img, Rgba([255, 255, 255, 255]), lx, ly, scale, f, &m.text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn draws_every_kind() {
+        let mut img = image::RgbaImage::from_pixel(400, 300, image::Rgba([30, 30, 30, 255]));
+        let marks = super::parse(&serde_json::json!([
+            {"type": "box", "x": 10, "y": 10, "w": 100, "h": 60, "text": "here"},
+            {"type": "arrow", "x": 200, "y": 200, "x2": 120, "y2": 60},
+            {"type": "circle", "x": 250, "y": 20, "w": 60, "h": 60},
+            {"type": "highlight", "x": 20, "y": 200, "w": 100, "h": 30, "color": "#FFD60A"},
+            {"type": "number", "x": 350, "y": 250},
+            {"type": "text", "x": 150, "y": 250, "text": "click"},
+            {"type": "blur", "x": 300, "y": 100, "w": 80, "h": 80}
+        ])).unwrap();
+        super::render(&mut img, &marks);
+        assert_ne!(*img.get_pixel(10, 40), image::Rgba([30, 30, 30, 255]), "box edge drawn");
+        assert!(super::parse(&serde_json::json!([{"type": "laser"}])).is_err());
+    }
+}

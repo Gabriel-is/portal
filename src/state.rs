@@ -45,8 +45,53 @@ pub struct Frame {
 pub struct Marker {
     pub fx: f32,
     pub fy: f32,
+    /// Box size as a fraction of the frame; 0 means a point marker.
+    pub fw: f32,
+    pub fh: f32,
     pub label: String,
     pub until: Instant,
+}
+
+/// One step of an agent's checklist.
+#[derive(Clone, serde::Serialize)]
+pub struct Step {
+    pub text: String,
+    pub detail: String,
+    /// pending, active, pass, fail or skip
+    pub state: String,
+    pub note: String,
+    /// The user set this state (their ticks win over the agent's).
+    pub by_user: bool,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Checklist {
+    pub title: String,
+    /// manual (the user ticks) or auto (the agent ticks as it watches)
+    pub mode: String,
+    pub steps: Vec<Step>,
+}
+
+/// Floating cards the agent shows the user, outside the captured area.
+#[derive(Default)]
+pub struct Cards {
+    pub checklist: Option<Checklist>,
+    pub note: Option<(String, Option<Instant>)>,
+    /// Where the card window opened, in screen points.
+    pub pos: Option<(f32, f32)>,
+}
+
+/// Something the user did that an orchestrator may want to route.
+#[derive(Clone, serde::Serialize)]
+pub struct InputEvent {
+    pub id: u64,
+    pub at_ms: u64,
+    /// screenshot, checklist, ...
+    pub kind: String,
+    pub text: String,
+    pub path: Option<String>,
+    pub machine: String,
+    pub app: Option<String>,
 }
 
 #[derive(Default)]
@@ -101,6 +146,9 @@ pub struct Shared {
     pub toast: Mutex<Option<(String, Instant)>>,
     /// Set by the Esc hotkey to cancel the screenshot overlay.
     pub snip_cancel: AtomicBool,
+    pub cards: Mutex<Cards>,
+    pub inputs: Mutex<VecDeque<InputEvent>>,
+    pub new_input: Condvar,
     /// Screenshots saved this session, oldest first.
     pub captures: Mutex<Vec<std::path::PathBuf>>,
     pub port: u16,
@@ -131,6 +179,9 @@ impl Shared {
             snip_requested: Mutex::new(None),
             toast: Mutex::new(None),
             snip_cancel: AtomicBool::new(false),
+            cards: Mutex::new(Cards::default()),
+            inputs: Mutex::new(VecDeque::new()),
+            new_input: Condvar::new(),
             captures: Mutex::new(vec![]),
             port,
             usage: Mutex::new(Usage { since: Some(SystemTime::now()), ..Default::default() }),
@@ -153,6 +204,19 @@ impl Shared {
         }
         *self.config.write().unwrap() = c;
         self.repaint();
+    }
+
+    /// Record a user action for orchestrators (`next_input` / `inputs`).
+    pub fn push_input(&self, kind: &str, text: String, path: Option<String>) {
+        let app = crate::privacy::windows(&self.cfg().privacy, 1.0).into_iter().find(|w| w.focused && !w.blocked).map(|w| w.app);
+        let mut q = self.inputs.lock().unwrap();
+        let id = q.back().map(|e| e.id + 1).unwrap_or(1);
+        let at_ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        q.push_back(InputEvent { id, at_ms, kind: kind.into(), text, path, machine: machine().into(), app });
+        while q.len() > 200 {
+            q.pop_front();
+        }
+        self.new_input.notify_all();
     }
 
     pub fn toast(&self, msg: impl Into<String>) {
@@ -194,4 +258,17 @@ impl Shared {
             frames = self.new_frame.wait_timeout(frames, deadline - now).unwrap().0;
         }
     }
+}
+
+/// This computer's name, for telling portals on different machines apart.
+pub fn machine() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        std::process::Command::new("hostname")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(".local").to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "this computer".into())
+    })
 }
