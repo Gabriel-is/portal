@@ -3,12 +3,99 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct Config {
     pub capture: Capture,
     pub privacy: Privacy,
     pub tokens: Tokens,
+    pub hotkeys: Hotkeys,
+    pub ui: Ui,
+    pub frame: FrameStyle,
+}
+
+/// How the frame looks in each mode. The watching indicator can't be made invisible:
+/// width and intensity have floors so you always know when you're being watched.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FrameStyle {
+    /// Border colour while capturing, "#RRGGBB".
+    pub watch_color: String,
+    /// Border colour while paused.
+    pub paused_color: String,
+    /// Colour of the agent's messages and markers.
+    pub agent_color: String,
+    /// Border width in points (2–12).
+    pub border_width: f32,
+    /// Border opacity while watching (0.6–1.0).
+    pub intensity: f32,
+    /// "none", "glow" (soft halo) or "pulse" (gently breathing glow) while watching.
+    pub effect: String,
+    /// Smoked-glass background while paused.
+    pub glass: bool,
+}
+
+impl Default for FrameStyle {
+    fn default() -> Self {
+        Self {
+            watch_color: "#FF453A".into(),
+            paused_color: "#5BA1E8".into(),
+            agent_color: "#FFD60A".into(),
+            border_width: 3.0,
+            intensity: 1.0,
+            effect: "glow".into(),
+            glass: true,
+        }
+    }
+}
+
+/// Parse "#RRGGBB" into RGB.
+pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
+/// Global shortcuts, e.g. "Ctrl+Alt+Cmd+P". Empty disables one.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Hotkeys {
+    /// Start or pause capture.
+    pub toggle_watch: String,
+    /// Hide or show the frame (hiding also pauses capture).
+    pub toggle_visible: String,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        if cfg!(target_os = "macos") {
+            Self { toggle_watch: "Ctrl+Alt+Cmd+P".into(), toggle_visible: "Ctrl+Alt+Cmd+H".into() }
+        } else {
+            Self { toggle_watch: "Ctrl+Alt+Shift+P".into(), toggle_visible: "Ctrl+Alt+Shift+H".into() }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Ui {
+    /// "dark" (default) or "light".
+    pub theme: String,
+    /// Check GitHub releases for updates once a day.
+    pub check_updates: bool,
+    /// Last version whose "What's new" the user has seen.
+    pub seen_version: String,
+    /// Whether the first-run "How portal works" has been shown.
+    pub onboarded: bool,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self { theme: "dark".into(), check_updates: true, seen_version: String::new(), onboarded: false }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -55,12 +142,6 @@ pub struct Tokens {
     pub max_tokens_per_image: u32,
     /// Stop sending images once this many estimated tokens were sent since the last reset. 0 = no budget.
     pub session_budget: u64,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self { capture: Capture::default(), privacy: Privacy::default(), tokens: Tokens::default() }
-    }
 }
 
 impl Default for Capture {
@@ -137,6 +218,21 @@ impl Config {
         if !["accurate", "fast"].contains(&self.privacy.ocr_level.as_str()) {
             self.privacy.ocr_level = "accurate".into();
         }
+        let f = &mut self.frame;
+        let d = FrameStyle::default();
+        f.border_width = f.border_width.clamp(2.0, 12.0);
+        f.intensity = f.intensity.clamp(0.6, 1.0);
+        if !["none", "glow", "pulse"].contains(&f.effect.as_str()) {
+            f.effect = d.effect;
+        }
+        for (c, def) in [(&mut f.watch_color, d.watch_color), (&mut f.paused_color, d.paused_color), (&mut f.agent_color, d.agent_color)] {
+            if parse_hex(c).is_none() {
+                *c = def;
+            }
+        }
+        if self.ui.theme != "light" {
+            self.ui.theme = "dark".into();
+        }
         if !["claude", "openai", "gemini", "generic"].contains(&self.tokens.model.as_str()) {
             self.tokens.model = "generic".into();
         }
@@ -194,6 +290,11 @@ pub fn merge(base: &Config, patch: &serde_json::Value) -> Result<Config, String>
     let mut v = serde_json::to_value(base).unwrap();
     merge_value(&mut v, patch);
     let mut c: Config = serde_json::from_value(v).map_err(|e| format!("invalid settings: {e}"))?;
+    for k in [&c.hotkeys.toggle_watch, &c.hotkeys.toggle_visible] {
+        if !k.is_empty() {
+            k.parse::<global_hotkey::hotkey::HotKey>().map_err(|e| format!("bad hotkey {k:?}: {e} (try e.g. \"Ctrl+Alt+Cmd+P\")"))?;
+        }
+    }
     for p in &c.privacy.extra_secret_patterns {
         regex::Regex::new(p).map_err(|e| format!("bad pattern {p}: {e}"))?;
     }
@@ -209,5 +310,16 @@ fn merge_value(a: &mut serde_json::Value, b: &serde_json::Value) {
             }
         }
         (a, b) => *a = b.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_hotkeys_parse() {
+        let h = super::Hotkeys::default();
+        for k in [h.toggle_watch, h.toggle_visible] {
+            k.parse::<global_hotkey::hotkey::HotKey>().unwrap();
+        }
     }
 }

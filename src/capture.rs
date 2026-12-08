@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 const SIG_W: u32 = 48;
 const SIG_H: u32 = 32;
 /// Title bar height and the edge band that stays clickable while watching (points).
-pub const BAR: f32 = 28.0;
+pub const BAR: f32 = 34.0;
 pub const EDGE: f32 = 8.0;
 
 pub fn spawn(shared: Arc<Shared>) {

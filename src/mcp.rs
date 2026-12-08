@@ -379,7 +379,7 @@ fn not_watching(shared: &Shared) -> Option<Value> {
     }
     Some(fail(format!(
         "portal is paused. Ask the user to frame what they want you to see and press {} or click Watch.",
-        shared.hotkey_label
+        shared.watch_key()
     )))
 }
 
@@ -607,7 +607,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
             let frames = shared.frames.lock().unwrap();
             ok(vec![text(json!({
                 "watching": shared.is_watching(),
-                "hotkey": shared.hotkey_label,
+                "hotkey": shared.watch_key(),
                 "region_points": region.map(|r| json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h, "scale": r.ppp})),
                 "frames_buffered": frames.len(),
                 "buffer_kb": frames.iter().map(|f| f.jpeg.len()).sum::<usize>() / 1024,

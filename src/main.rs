@@ -2,30 +2,26 @@
 
 mod capture;
 mod config;
+mod hotkeys;
 mod mcp;
 mod ocr;
+mod panel;
 mod privacy;
 mod state;
 mod stdio;
+mod theme;
+mod update;
 
 use capture::{BAR, EDGE};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, ResizeDirection, Sense, Stroke, StrokeKind, Vec2, ViewportCommand,
 };
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use state::{Region, Shared};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-const BORDER: f32 = 3.0;
-/// The capture area starts this far inside the window edges, clear of the drawn border.
-const INSET: f32 = BORDER + 3.0;
 
-const WATCH_COLOR: Color32 = Color32::from_rgb(255, 59, 48);
-const PAUSE_COLOR: Color32 = Color32::from_rgb(10, 132, 255);
-const AGENT_COLOR: Color32 = Color32::from_rgb(255, 214, 10);
 
 struct Args {
     port: u16,
@@ -104,6 +100,8 @@ fn parse_args() -> Args {
             "--port" => a.port = it.next().and_then(|p| p.parse().ok()).expect("--port needs a number"),
             "--bind" => a.bind = it.next().expect("--bind needs an address"),
             "--watch" => a.watch = true,
+            // Started by the updater: give the old process a moment to release the port.
+            "--after-update" => std::thread::sleep(Duration::from_millis(1500)),
             "-V" | "--version" => {
                 println!("portal {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -126,12 +124,14 @@ fn parse_args() -> Args {
 }
 
 fn main() -> eframe::Result {
+    update::cleanup();
     let args = parse_args();
     let mut cfg = config::Config::load();
     cfg.sanitize();
     let shared = Arc::new(Shared::new(args.port, cfg));
     mcp::spawn(shared.clone(), args.bind.clone(), args.token.clone());
     capture::spawn(shared.clone());
+    update::spawn_daily(shared.clone());
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -150,40 +150,39 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let _ = shared.egui_ctx.set(cc.egui_ctx.clone());
-            let hotkeys = register_hotkey(&shared);
             if watch {
                 shared.watching.store(true, Ordering::Relaxed);
             }
-            Ok(Box::new(App { shared, _hotkeys: hotkeys, passthrough: None }))
+            let mut panel = panel::Panel::default();
+            let mut c = shared.cfg();
+            if !c.ui.onboarded {
+                panel.open = Some(panel::Tab::Guide);
+            } else if c.ui.seen_version != panel::VERSION {
+                panel.open = Some(panel::Tab::News);
+            }
+            if c.ui.seen_version != panel::VERSION {
+                c.ui.seen_version = panel::VERSION.into();
+                shared.apply_config(c);
+            }
+            if panel.open.is_some() {
+                shared.watching.store(false, Ordering::Relaxed);
+            }
+            let hotkeys = hotkeys::Hotkeys::new(&shared);
+            Ok(Box::new(App { shared, hotkeys, passthrough: None, panel, theme: None, hidden: false, glass: None }))
         }),
     )
 }
 
-fn register_hotkey(shared: &Arc<Shared>) -> Option<GlobalHotKeyManager> {
-    let mods = if cfg!(target_os = "macos") {
-        Modifiers::CONTROL | Modifiers::ALT | Modifiers::META
-    } else {
-        Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT
-    };
-    let manager = GlobalHotKeyManager::new().map_err(|e| eprintln!("portal: no global hotkeys: {e}")).ok()?;
-    if let Err(e) = manager.register(HotKey::new(Some(mods), Code::KeyP)) {
-        eprintln!("portal: could not register {}: {e}", shared.hotkey_label);
-        return None;
-    }
-    let s = shared.clone();
-    GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
-        if ev.state == HotKeyState::Pressed {
-            s.toggle_requested.store(true, Ordering::Relaxed);
-            s.repaint();
-        }
-    }));
-    Some(manager)
-}
-
 struct App {
     shared: Arc<Shared>,
-    _hotkeys: Option<GlobalHotKeyManager>,
+    hotkeys: Option<hotkeys::Hotkeys>,
     passthrough: Option<bool>,
+    panel: panel::Panel,
+    /// The theme name last applied to egui.
+    theme: Option<String>,
+    hidden: bool,
+    /// Whether the glass backdrop is currently applied.
+    glass: Option<bool>,
 }
 
 impl App {
@@ -225,11 +224,53 @@ impl eframe::App for App {
         [0.0, 0.0, 0.0, 0.0]
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Runs every frame, even while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let sh = self.shared.clone();
+        let cfg = sh.cfg();
+        if let Some(h) = self.hotkeys.as_mut() {
+            h.sync(&cfg.hotkeys);
+        }
+        if self.theme.as_deref() != Some(cfg.ui.theme.as_str()) {
+            theme::apply(ctx, &theme::get(&cfg.ui.theme));
+            self.theme = Some(cfg.ui.theme.clone());
+        }
+        if sh.toggle_requested.swap(false, Ordering::Relaxed) {
+            let on = !sh.is_watching();
+            if on && self.hidden {
+                self.hidden = false;
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            }
+            if on {
+                self.panel.open = None;
+            }
+            self.set_watching(on);
+        }
+        if sh.visible_toggle_requested.swap(false, Ordering::Relaxed) {
+            self.hidden = !self.hidden;
+            if self.hidden {
+                // Never capture while the frame (the visible "you're being watched" sign) is hidden.
+                self.set_watching(false);
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Visible(!self.hidden));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let sh = self.shared.clone();
-        if sh.toggle_requested.swap(false, Ordering::Relaxed) {
-            self.set_watching(!sh.is_watching());
+        let cfg = sh.cfg();
+        let mut t = theme::get(&cfg.ui.theme);
+        let fs = &cfg.frame;
+        let hexc = |s: &str, d: Color32| config::parse_hex(s).map(|[r, g, b]| Color32::from_rgb(r, g, b)).unwrap_or(d);
+        t.watch = hexc(&fs.watch_color, t.watch);
+        t.paused = hexc(&fs.paused_color, t.paused);
+        t.agent = hexc(&fs.agent_color, t.agent);
+        let border = fs.border_width;
+        // The capture area starts inside the drawn border (and any glow), so neither is ever captured.
+        let inset = border + 4.0;
+        if self.panel.open.is_some() && sh.is_watching() {
+            self.set_watching(false);
         }
         let watching = sh.is_watching();
         let pending = sh.pending.lock().unwrap().as_ref().filter(|p| p.decision.is_none()).map(|p| p.summary.clone());
@@ -241,10 +282,13 @@ impl eframe::App for App {
             self.passthrough = Some(pass);
         }
 
+        let want_glass = !watching && fs.glass;
+        let _ = (frame, &mut self.glass);
+
         let full = ui.max_rect();
         let cap = Rect::from_min_max(
-            Pos2::new(full.min.x + INSET, full.min.y + BAR + 2.0),
-            Pos2::new(full.max.x - INSET, full.max.y - INSET),
+            Pos2::new(full.min.x + inset, full.min.y + BAR + 2.0),
+            Pos2::new(full.max.x - inset, full.max.y - inset),
         );
 
         let (screen, native_ppp) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().native_pixels_per_point));
@@ -261,7 +305,19 @@ impl eframe::App for App {
 
         let painter = ui.painter().clone();
         let seen = sh.last_seen.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_millis(700));
-        let accent = if seen { Color32::WHITE } else if watching { WATCH_COLOR } else { PAUSE_COLOR };
+        let pulse = if watching && fs.effect == "pulse" {
+            let s = (ctx.input(|i| i.time) * std::f64::consts::TAU / 2.4).sin() as f32;
+            0.55 + 0.45 * (s * 0.5 + 0.5)
+        } else {
+            1.0
+        };
+        let accent = if seen {
+            Color32::WHITE
+        } else if watching {
+            t.watch.gamma_multiply(fs.intensity)
+        } else {
+            t.paused
+        };
 
         // Moving: drag the title bar (or anywhere inside while paused).
         let drag_area = if watching { Rect::from_min_max(full.min, Pos2::new(full.max.x, full.min.y + BAR)) } else { full };
@@ -270,40 +326,78 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
 
-        if !watching {
-            painter.rect_filled(cap, 0.0, Color32::from_rgba_unmultiplied(10, 132, 255, 30));
+        if want_glass {
+            // Smoked glass: a translucent tint over the whole frame with a faint top highlight.
+            painter.rect_filled(full.shrink(1.0), 14.0, t.popup.gamma_multiply(0.72));
+            let hl = if t.dark { Color32::from_white_alpha(22) } else { Color32::from_white_alpha(90) };
+            painter.rect_stroke(full.shrink(1.5), 14.0, Stroke::new(1.0, hl), StrokeKind::Inside);
+        }
+        if !watching && self.panel.open.is_none() {
+            if !want_glass {
+                painter.rect_filled(cap, 12.0, t.paused.gamma_multiply(0.12));
+            }
             painter.text(
                 cap.center(),
                 Align2::CENTER_CENTER,
                 format!(
                     "Paused — nothing is captured.\nDrag to move · drag an edge to resize\nWatch (or {}) to share this area",
-                    sh.hotkey_label
+                    sh.watch_key()
                 ),
                 FontId::proportional(16.0),
-                Color32::WHITE,
+                t.text,
             );
         }
 
-        painter.rect_stroke(cap.expand(BORDER / 2.0 + 1.0), 0.0, Stroke::new(BORDER, accent), StrokeKind::Middle);
+        let ring = cap.expand(border / 2.0 + 1.0);
+        if watching && fs.effect != "none" {
+            // A soft halo outside the border; "pulse" makes it breathe.
+            for (i, a) in [0.30f32, 0.16, 0.07].iter().enumerate() {
+                let w = border + 3.0 * (i as f32 + 1.0);
+                painter.rect_stroke(ring, 10.0, Stroke::new(w, t.watch.gamma_multiply(a * pulse * fs.intensity)), StrokeKind::Outside);
+            }
+            if fs.effect == "pulse" {
+                ctx.request_repaint_after(Duration::from_millis(33));
+            }
+        }
+        painter.rect_stroke(ring, 10.0, Stroke::new(border, accent), StrokeKind::Middle);
 
         // Title bar.
         let bar = Rect::from_min_max(full.min, Pos2::new(full.max.x, full.min.y + BAR));
-        let bar_bg = if pending.is_some() { Color32::from_rgb(90, 70, 0) } else { Color32::from_rgba_unmultiplied(20, 20, 22, 230) };
-        painter.rect_filled(bar, 4.0, bar_bg);
-        painter.circle_filled(Pos2::new(bar.min.x + 14.0, bar.center().y), 5.0, if watching { WATCH_COLOR } else { Color32::GRAY });
+        let bar_bg = if pending.is_some() {
+            t.agent.gamma_multiply(0.45)
+        } else {
+            t.popup.gamma_multiply(0.92)
+        };
+        painter.rect_filled(bar.shrink2(Vec2::new(0.0, 2.0)), 10.0, bar_bg);
+        painter.circle_filled(Pos2::new(bar.min.x + 14.0, bar.center().y), 5.0, if watching { t.watch } else { t.text_weak });
 
         // Buttons, right to left.
         let mut x = bar.max.x - 4.0;
         let mut button = |ui: &mut egui::Ui, label: &str, w: f32| {
             x -= w;
             let r = Rect::from_min_size(Pos2::new(x, bar.min.y + 4.0), Vec2::new(w - 4.0, BAR - 8.0));
-            ui.put(r, egui::Button::new(egui::RichText::new(label).size(12.0))).clicked()
+            ui.put(r, egui::Button::new(egui::RichText::new(label).size(14.0)).corner_radius(8.0)).clicked()
         };
-        if button(ui, "✕", 26.0) {
+        if button(ui, "×", 30.0) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
-        if button(ui, if watching { "Pause" } else { "Watch" }, 58.0) {
+        if button(ui, if watching { "Pause" } else { "Watch" }, 76.0) {
             self.set_watching(!watching);
+            if !watching {
+                self.panel.open = None;
+            }
+        }
+        if button(ui, "?", 30.0) {
+            self.panel.open = if self.panel.open.is_some() { None } else { Some(panel::Tab::Guide) };
+        }
+        if button(ui, "Settings", 80.0) {
+            self.panel.open = Some(panel::Tab::Settings);
+        }
+        let update = sh.update.lock().unwrap().clone();
+        if let update::Status::Available { version, .. } = &update {
+            if button(ui, &format!("Update {version}"), 110.0) {
+                update::install(sh.clone());
+            }
         }
         let mut decide = None;
         if pending.is_some() {
@@ -325,24 +419,31 @@ impl eframe::App for App {
         let err = sh.last_error.lock().unwrap().clone();
         let tokens = sh.usage.lock().unwrap().total();
         let (label, color) = if let Some(p) = &pending {
-            (format!("Agent wants to {p}"), Color32::WHITE)
+            (format!("Agent wants to {p}"), t.text)
         } else if let Some(c) = &caption {
-            (format!("Agent: {c}"), AGENT_COLOR)
+            (format!("Agent: {c}"), t.agent)
+        } else if let update::Status::Installing(m) = &update {
+            (format!("Updating: {m}"), t.accent)
         } else if let (Some(e), true) = (&err, watching) {
-            (e.clone(), WATCH_COLOR)
+            (e.clone(), t.watch)
         } else if watching {
-            (format!("watching · ~{} tokens sent", human(tokens)), Color32::LIGHT_GRAY)
+            (format!("watching · ~{} tokens sent", human(tokens)), t.text_weak)
         } else {
-            ("portal · paused".to_string(), Color32::LIGHT_GRAY)
+            ("portal · paused".to_string(), t.text_weak)
         };
         let clip = Rect::from_min_max(Pos2::new(bar.min.x + 26.0, bar.min.y), Pos2::new(x - 4.0, bar.max.y));
         painter.with_clip_rect(clip).text(
             Pos2::new(bar.min.x + 26.0, bar.center().y),
             Align2::LEFT_CENTER,
             label,
-            FontId::proportional(13.0),
+            FontId::proportional(14.5),
             color,
         );
+
+        if self.panel.open.is_some() {
+            let errs = self.hotkeys.as_ref().map(|h| h.errors.clone()).unwrap_or_default();
+            self.panel.show(ui, cap.shrink(8.0), &sh, &t, &errs);
+        }
 
         // Resizing from any edge or corner.
         let hover = ctx.input(|i| i.pointer.hover_pos());
@@ -363,17 +464,17 @@ impl eframe::App for App {
             .map(|m| (Pos2::new(cap.min.x + m.fx * cap.width(), cap.min.y + m.fy * cap.height()), m.label.clone()))
             .collect();
         for (p, label) in &markers {
-            painter.circle_stroke(*p, 16.0, Stroke::new(3.0, AGENT_COLOR));
-            painter.circle_filled(*p, 3.0, AGENT_COLOR);
+            painter.circle_stroke(*p, 16.0, Stroke::new(3.0, t.agent));
+            painter.circle_filled(*p, 3.0, t.agent);
             if !label.is_empty() {
                 let galley = painter.layout_no_wrap(label.clone(), FontId::proportional(14.0), Color32::BLACK);
                 let at = *p + Vec2::new(20.0, -10.0);
-                painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(4.0), 4.0, AGENT_COLOR);
+                painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(4.0), 4.0, t.agent);
                 painter.galley(at, galley, Color32::BLACK);
             }
         }
 
-        if caption.is_some() || !markers.is_empty() || seen || pending.is_some() {
+        if caption.is_some() || !markers.is_empty() || seen || pending.is_some() || matches!(update, update::Status::Installing(_)) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }

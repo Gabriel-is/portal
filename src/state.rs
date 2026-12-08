@@ -94,12 +94,13 @@ pub struct Shared {
     pub last_error: Mutex<Option<String>>,
     pub next_id: AtomicU64,
     pub egui_ctx: OnceLock<eframe::egui::Context>,
-    pub hotkey_label: &'static str,
+    pub visible_toggle_requested: AtomicBool,
     pub port: u16,
     pub usage: Mutex<Usage>,
     pub last_seen: Mutex<Option<Instant>>,
     pub pending: Mutex<Option<Pending>>,
     pub decided: Condvar,
+    pub update: Mutex<crate::update::Status>,
 }
 
 impl Shared {
@@ -118,12 +119,13 @@ impl Shared {
             last_error: Mutex::new(None),
             next_id: AtomicU64::new(1),
             egui_ctx: OnceLock::new(),
-            hotkey_label: if cfg!(target_os = "macos") { "Ctrl+Option+Cmd+P" } else { "Ctrl+Alt+Shift+P" },
+            visible_toggle_requested: AtomicBool::new(false),
             port,
             usage: Mutex::new(Usage { since: Some(SystemTime::now()), ..Default::default() }),
             last_seen: Mutex::new(None),
             pending: Mutex::new(None),
             decided: Condvar::new(),
+            update: Mutex::new(Default::default()),
         }
     }
 
@@ -139,6 +141,12 @@ impl Shared {
         }
         *self.config.write().unwrap() = c;
         self.repaint();
+    }
+
+    /// The shortcut that starts and pauses capture, for messages.
+    pub fn watch_key(&self) -> String {
+        let k = self.config.read().unwrap().hotkeys.toggle_watch.clone();
+        if k.is_empty() { "the Watch button".into() } else { k }
     }
 
     pub fn is_watching(&self) -> bool {

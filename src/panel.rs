@@ -1,0 +1,414 @@
+//! The panel shown inside the frame while paused: How it works, What's new, Settings.
+
+use crate::config::{self, Config};
+use crate::state::Shared;
+use crate::theme::Theme;
+use crate::update::{self, Status};
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Ui};
+use std::sync::Arc;
+
+pub const CHANGELOG: &str = include_str!("../CHANGELOG.md");
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tab {
+    Guide,
+    News,
+    Settings,
+}
+
+#[derive(Default)]
+pub struct Panel {
+    pub open: Option<Tab>,
+    /// Which shortcut is waiting for a key press (0 = watch, 1 = show/hide).
+    recording: Option<usize>,
+    record_error: Option<String>,
+    /// Text-field drafts for list settings, committed when focus leaves.
+    drafts: Option<[String; 3]>,
+}
+
+/// (version, items) newest first, parsed from CHANGELOG.md.
+pub fn changelog() -> Vec<(&'static str, Vec<&'static str>)> {
+    CHANGELOG
+        .split("\n## ")
+        .skip(1)
+        .map(|sec| {
+            let mut lines = sec.lines();
+            let v = lines.next().unwrap_or("").trim();
+            let items = lines.filter_map(|l| l.strip_prefix("- ")).collect();
+            (v, items)
+        })
+        .collect()
+}
+
+/// Render "**Bold.** rest" as a strong lead-in plus normal text.
+fn item(ui: &mut Ui, t: &Theme, s: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(RichText::new("●").color(t.accent).size(9.0));
+        if let Some(rest) = s.strip_prefix("**") {
+            if let Some((bold, tail)) = rest.split_once("**") {
+                ui.label(RichText::new(bold).strong());
+                ui.label(tail.trim().replace('`', ""));
+                return;
+            }
+        }
+        ui.label(s.replace('`', ""));
+    });
+}
+
+fn card(ui: &mut Ui, t: &Theme, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(t.panel)
+        .stroke(egui::Stroke::new(1.0, t.track_edge))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        });
+}
+
+fn heading(ui: &mut Ui, s: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(s).strong().size(15.0));
+}
+
+fn key_label(cfg: &Config, which: usize) -> String {
+    let k = if which == 0 { &cfg.hotkeys.toggle_watch } else { &cfg.hotkeys.toggle_visible };
+    if k.is_empty() { "not set".into() } else { k.clone() }
+}
+
+impl Panel {
+    pub fn show(&mut self, ui: &mut Ui, rect: egui::Rect, sh: &Arc<Shared>, t: &Theme, hotkey_errors: &[String]) {
+        let Some(tab) = self.open else { return };
+        let w = rect.width().min(560.0);
+        let h = rect.height().min(560.0);
+        let area = egui::Rect::from_center_size(rect.center(), egui::vec2(w, h));
+        let mut close = false;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+            egui::Frame::new()
+                .fill(t.popup)
+                .stroke(egui::Stroke::new(1.0, t.track_edge))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::same(16))
+                .show(ui, |ui| {
+                    ui.set_min_size(area.size() - egui::vec2(28.0, 28.0));
+                    ui.horizontal(|ui| {
+                        for (tb, name) in [(Tab::Guide, "How it works"), (Tab::News, "What's new"), (Tab::Settings, "Settings")] {
+                            if ui.selectable_label(tab == tb, name).clicked() {
+                                self.open = Some(tb);
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Done").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match tab {
+                        Tab::Guide => self.guide(ui, sh, t),
+                        Tab::News => self.news(ui, t),
+                        Tab::Settings => self.settings(ui, sh, t, hotkey_errors),
+                    });
+                });
+        });
+        if close {
+            self.open = None;
+            self.recording = None;
+            let mut c = sh.cfg();
+            if !c.ui.onboarded {
+                c.ui.onboarded = true;
+                sh.apply_config(c);
+            }
+        }
+    }
+
+    fn guide(&mut self, ui: &mut Ui, sh: &Arc<Shared>, t: &Theme) {
+        let cfg = sh.cfg();
+        let url = format!("http://127.0.0.1:{}/mcp", sh.port);
+        let add = format!("claude mcp add --transport http portal {url}");
+        let step = |ui: &mut Ui, n: &str, title: &str, body: &str| {
+            card(ui, t, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(n).color(t.accent).strong().size(17.0));
+                    ui.label(RichText::new(title).strong());
+                });
+                ui.label(body);
+            });
+            ui.add_space(4.0);
+        };
+        step(ui, "1", "Frame it", "Drag the title bar to move the frame, and drag any edge or corner to resize it, until it covers what you want your agent to see.");
+        step(ui, "2", "Watch", &format!(
+            "Press Watch or {}. The frame turns red and clicks inside pass through to your apps. Press it again to pause; pausing drops every frame. {} hides the frame (and pauses).",
+            key_label(&cfg, 0), key_label(&cfg, 1)));
+        step(ui, "3", "Talk to your agent", "Say \"look at portal\", or \"watch me reproduce this\" and then \"done\". The border flashes white whenever it looks. Its messages and markers show up on the frame.");
+        step(ui, "4", "Privacy stays on your machine", "Blocked apps are blacked out, and on-device OCR hides anything that looks like a password, key or token before a frame is stored. Nothing is written to disk. If an agent wants to loosen any of this, you'll see Allow / Deny up top.");
+        step(ui, "5", "Mind the tokens", "Frames are only kept when the screen changes. The title bar shows an estimate of tokens sent; set a budget or a smaller image size in Settings.");
+        card(ui, t, |ui| {
+            ui.label(RichText::new("Connect an agent").strong());
+            ui.label("Claude Code:");
+            ui.horizontal(|ui| {
+                ui.code(&add);
+                if ui.small_button("Copy").clicked() {
+                    ui.ctx().copy_text(add.clone());
+                }
+            });
+            ui.label(format!("Any MCP client: {url}   ·   stdio-only apps: portal stdio"));
+            ui.label(RichText::new("Then ask it to \"set up portal\". It can walk you through every setting.").color(t.text_weak));
+        });
+    }
+
+    fn news(&mut self, ui: &mut Ui, t: &Theme) {
+        for (i, (v, items)) in changelog().into_iter().enumerate() {
+            card(ui, t, |ui| {
+                let id = ui.make_persistent_id(("news", v));
+                egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, i < 2)
+                    .show_header(ui, |ui| {
+                        ui.label(RichText::new(format!("portal {v}")).strong());
+                        if v == VERSION {
+                            egui::Frame::new()
+                                .fill(t.accent)
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(8, 1))
+                                .show(ui, |ui| ui.label(RichText::new("this version").size(13.0).color(Color32::WHITE)));
+                        }
+                    })
+                    .body(|ui| {
+                        for it in items {
+                            item(ui, t, it);
+                        }
+                    });
+            });
+            ui.add_space(4.0);
+        }
+    }
+
+    fn settings(&mut self, ui: &mut Ui, sh: &Arc<Shared>, t: &Theme, hotkey_errors: &[String]) {
+        let old = sh.cfg();
+        let mut c = old.clone();
+
+        heading(ui, "Shortcuts");
+        self.capture_key(ui, &mut c);
+        for (i, name) in [(0, "Watch / pause"), (1, "Show / hide")] {
+            ui.horizontal(|ui| {
+                ui.label(name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Clear").clicked() {
+                        set_key(&mut c, i, String::new());
+                    }
+                    let label = if self.recording == Some(i) { "Press keys… (Esc cancels)".to_string() } else { key_label(&c, i) };
+                    if ui.button(RichText::new(label).monospace()).clicked() {
+                        self.recording = Some(i);
+                        self.record_error = None;
+                    }
+                });
+            });
+        }
+        if ui.small_button("Reset shortcuts").clicked() {
+            c.hotkeys = config::Hotkeys::default();
+        }
+        for e in self.record_error.iter().chain(hotkey_errors) {
+            ui.label(RichText::new(e).color(t.watch));
+        }
+
+        heading(ui, "Privacy");
+        ui.checkbox(&mut c.privacy.redact_secrets, "Hide anything that looks like a secret (on-device OCR)");
+        ui.checkbox(&mut c.privacy.fail_closed, "If OCR fails, don't send the frame");
+        ui.checkbox(&mut c.privacy.redact_emails, "Hide email addresses");
+        ui.checkbox(&mut c.privacy.share_window_titles, "Tell the agent window titles (not just app names)");
+        let drafts = self.drafts.get_or_insert_with(|| {
+            [old.privacy.blocked_apps.join(", "), old.privacy.blocked_title_words.join(", "), old.privacy.extra_secret_patterns.join("  ")]
+        });
+        ui.label("Never show these apps (comma-separated):");
+        if ui.add(egui::TextEdit::multiline(&mut drafts[0]).desired_rows(2).desired_width(f32::INFINITY)).lost_focus() {
+            c.privacy.blocked_apps = split_list(&drafts[0], ',');
+        }
+        ui.label("Hide windows whose title contains:");
+        if ui.add(egui::TextEdit::singleline(&mut drafts[1]).desired_width(f32::INFINITY)).lost_focus() {
+            c.privacy.blocked_title_words = split_list(&drafts[1], ',');
+        }
+        ui.label("Extra secret patterns (regex, separated by two spaces):");
+        if ui.add(egui::TextEdit::singleline(&mut drafts[2]).desired_width(f32::INFINITY).code_editor()).lost_focus() {
+            c.privacy.extra_secret_patterns = drafts[2].split("  ").map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+        }
+
+        heading(ui, "Tokens");
+        egui::ComboBox::from_label("Estimate for")
+            .selected_text(c.tokens.model.clone())
+            .show_ui(ui, |ui| {
+                for m in ["claude", "openai", "gemini", "generic"] {
+                    ui.selectable_value(&mut c.tokens.model, m.to_string(), m);
+                }
+            });
+        ui.add(egui::Slider::new(&mut c.tokens.max_tokens_per_image, 200..=3000).text("max tokens per image"));
+        let mut budget = c.tokens.session_budget > 0;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut budget, "Budget");
+            if budget {
+                if c.tokens.session_budget == 0 {
+                    c.tokens.session_budget = 50_000;
+                }
+                ui.add(egui::DragValue::new(&mut c.tokens.session_budget).speed(1000).range(1000..=10_000_000).suffix(" tokens"));
+            } else {
+                c.tokens.session_budget = 0;
+            }
+        });
+        let used = sh.usage.lock().unwrap().total();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("~{used} tokens sent since reset")).color(t.text_weak));
+            if ui.small_button("Reset").clicked() {
+                *sh.usage.lock().unwrap() = crate::state::Usage { since: Some(std::time::SystemTime::now()), ..Default::default() };
+            }
+        });
+
+        heading(ui, "Capture");
+        ui.add(egui::Slider::new(&mut c.capture.fps, 0.5..=10.0).text("captures per second"));
+        ui.add(egui::Slider::new(&mut c.capture.max_edge, 512..=2048).text("max image size (px)"));
+        ui.add(egui::Slider::new(&mut c.capture.keep_seconds, 10..=600).text("keep frames (seconds, memory only)"));
+        ui.checkbox(&mut c.capture.grayscale, "Grayscale (fewer bytes)");
+
+        heading(ui, "Look");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut c.ui.theme, "dark".to_string(), "Dark");
+            ui.selectable_value(&mut c.ui.theme, "light".to_string(), "Light");
+        });
+        for (label, field) in [("Watching", 0), ("Paused", 1), ("Agent", 2)] {
+            let s = match field { 0 => &mut c.frame.watch_color, 1 => &mut c.frame.paused_color, _ => &mut c.frame.agent_color };
+            let mut rgb = config::parse_hex(s).unwrap_or([255, 255, 255]);
+            ui.horizontal(|ui| {
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    *s = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+                }
+                ui.label(format!("{label} colour"));
+            });
+        }
+        ui.add(egui::Slider::new(&mut c.frame.border_width, 2.0..=12.0).text("border width"));
+        ui.add(egui::Slider::new(&mut c.frame.intensity, 0.6..=1.0).text("border intensity while watching"));
+        ui.horizontal(|ui| {
+            ui.label("While watching:");
+            for e in ["none", "glow", "pulse"] {
+                ui.selectable_value(&mut c.frame.effect, e.to_string(), e);
+            }
+        });
+        ui.checkbox(&mut c.frame.glass, "Frosted glass while paused");
+
+        heading(ui, "Updates");
+        ui.checkbox(&mut c.ui.check_updates, "Check for updates once a day");
+        let status = sh.update.lock().unwrap().clone();
+        ui.horizontal(|ui| {
+            match &status {
+                Status::Idle => ui.label(format!("portal {VERSION}")),
+                Status::Checking => ui.label("Checking…"),
+                Status::UpToDate => ui.label(format!("portal {VERSION} is the latest.")),
+                Status::Available { version, .. } => {
+                    ui.label(RichText::new(format!("portal {version} is available.")).color(t.accent));
+                    if ui.button("Install and restart").clicked() {
+                        update::install(sh.clone());
+                    }
+                    ui.label("")
+                }
+                Status::Installing(m) => ui.label(m),
+                Status::Failed(e) => ui.label(RichText::new(e).color(t.watch)),
+            };
+            if !matches!(status, Status::Checking | Status::Installing(_)) && ui.small_button("Check now").clicked() {
+                let s = sh.clone();
+                std::thread::spawn(move || update::check(&s));
+            }
+        });
+        if let Status::Available { notes, .. } = &status {
+            if !notes.is_empty() {
+                card(ui, t, |ui| {
+                    for l in notes.lines().filter(|l| !l.trim().is_empty()).take(12) {
+                        item(ui, t, l.trim_start_matches("- ").trim_start_matches("* "));
+                    }
+                });
+            }
+        }
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.small_button("Reset all settings to defaults").clicked() {
+                let mut d = Config::default();
+                d.ui.onboarded = true;
+                d.ui.seen_version = VERSION.into();
+                c = d;
+                self.drafts = None;
+            }
+            ui.label(RichText::new(format!("portal {VERSION} · {}", config::path().display())).color(t.text_weak));
+        });
+
+        c.sanitize();
+        if c != old {
+            sh.apply_config(c);
+        }
+    }
+
+    /// While recording, turn the next key press with modifiers into a shortcut string.
+    fn capture_key(&mut self, ui: &mut Ui, c: &mut Config) {
+        let Some(which) = self.recording else { return };
+        let events = ui.input(|i| i.events.clone());
+        for ev in events {
+            if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                if key == egui::Key::Escape {
+                    self.recording = None;
+                    return;
+                }
+                let mut parts = vec![];
+                if modifiers.ctrl {
+                    parts.push("Ctrl");
+                }
+                if modifiers.alt {
+                    parts.push("Alt");
+                }
+                if modifiers.shift {
+                    parts.push("Shift");
+                }
+                if modifiers.mac_cmd || (cfg!(not(target_os = "macos")) && modifiers.command && !modifiers.ctrl) {
+                    parts.push(if cfg!(target_os = "macos") { "Cmd" } else { "Super" });
+                }
+                if parts.is_empty() {
+                    self.record_error = Some("Use at least one modifier (Ctrl, Alt, Shift or Cmd) so the shortcut doesn't steal a normal key.".into());
+                    return;
+                }
+                let spec = format!("{}+{}", parts.join("+"), key.name());
+                match spec.parse::<global_hotkey::hotkey::HotKey>() {
+                    Ok(_) => {
+                        let other = if which == 0 { &c.hotkeys.toggle_visible } else { &c.hotkeys.toggle_watch };
+                        if other.eq_ignore_ascii_case(&spec) {
+                            set_key(c, 1 - which, String::new());
+                            self.record_error = Some(format!("{spec} moved from the other shortcut."));
+                        }
+                        set_key(c, which, spec);
+                    }
+                    Err(e) => self.record_error = Some(format!("{spec}: {e}")),
+                }
+                self.recording = None;
+                return;
+            }
+        }
+    }
+}
+
+fn set_key(c: &mut Config, which: usize, spec: String) {
+    if which == 0 {
+        c.hotkeys.toggle_watch = spec;
+    } else {
+        c.hotkeys.toggle_visible = spec;
+    }
+}
+
+fn split_list(s: &str, sep: char) -> Vec<String> {
+    s.split(sep).map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn this_version_has_release_notes() {
+        assert!(super::changelog().iter().any(|(v, items)| *v == super::VERSION && !items.is_empty()),
+            "add a CHANGELOG.md entry for {}", super::VERSION);
+    }
+}

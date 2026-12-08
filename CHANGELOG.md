@@ -1,0 +1,23 @@
+# Changelog
+
+## 0.3.0
+
+- **Your own shortcuts.** Set the Watch/Pause and Show/Hide hotkeys in Settings: click a shortcut and press the keys you want.
+- **Show/hide hotkey.** Hide the frame in one keystroke. Hiding also pauses capture, so nothing is watched while the frame isn't on screen.
+- **Settings, How it works, What's new.** All in the frame itself while it's paused.
+- **Light mode.** Dark stays the default; the toggle remembers your choice.
+- **Updates.** portal checks for a new version once a day and tells you in the title bar. You can turn that off.
+
+## 0.2.0
+
+- Renamed to **portal**.
+- **Privacy filtering on your machine.** Blocked apps are blacked out, and on-device OCR hides anything that looks like a secret before a frame is stored.
+- **Your OK for anything looser.** If an agent wants to unblock an app or turn off redaction, you'll see Allow / Deny in the title bar.
+- **Token estimates and budgets.** See what each look costs, cap image size, set a budget.
+- **Text mode.** Send the words on screen instead of an image: far fewer tokens, and it works with text-only models.
+- **Move and resize while watching.** The title bar and edges stay clickable; clicks inside pass through to your apps.
+- **Works with any MCP client.** `portal stdio` serves apps that only speak stdio, including many local-model apps.
+
+## 0.1.0
+
+- First version: frame part of your screen and let an agent look, replay recent changes, and point at things.

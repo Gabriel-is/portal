@@ -55,9 +55,15 @@ Walk through these one at a time. Ask before each change, and show the setting y
    - `tokens.session_budget`: stop sending images after N estimated tokens (0 means no budget).
    - `capture.max_edge` and `capture.grayscale`: smaller, cheaper frames.
    - `format: "text"` for reading-heavy work.
-4. **Capture.** `capture.fps` (default 4) and `capture.keep_seconds` (how far back `recent` can go, default 120). Frames are kept in memory only and never written to disk. Pausing drops them.
-5. **Local or other models.** portal works with any MCP client. HTTP clients connect to `http://127.0.0.1:7878/mcp`. Stdio-only clients run `portal stdio`. Text-only models should use `format: "text"`.
-6. **Remote machines.** portal runs on the machine whose screen is shared. To reach it from an SSH session elsewhere, forward the port: `ssh -R 7878:127.0.0.1:7878 <host>`.
+4. **Look and shortcuts.** Everything the user can set in portal's Settings, you can set with `set_config`:
+   - `hotkeys.toggle_watch` / `hotkeys.toggle_visible`: strings like `"Ctrl+Alt+Cmd+P"`. Modifiers are Ctrl, Alt, Shift and Cmd (Super on Windows), plus one key. Empty disables the shortcut.
+   - `frame.watch_color`, `frame.paused_color`, `frame.agent_color`: `"#RRGGBB"`.
+   - `frame.border_width` (2–12), `frame.intensity` (0.6–1.0), `frame.effect` (`none`, `glow` or `pulse`), `frame.glass`.
+   - `ui.theme` (`dark` or `light`), `ui.check_updates`.
+   The watching indicator has floors (width ≥ 2, intensity ≥ 0.6) so it can't be hidden. Don't try to work around them.
+5. **Capture.** `capture.fps` (default 4) and `capture.keep_seconds` (how far back `recent` can go, default 120). Frames are kept in memory only and never written to disk. Pausing drops them.
+6. **Local or other models.** portal works with any MCP client. HTTP clients connect to `http://127.0.0.1:7878/mcp`. Stdio-only clients run `portal stdio`. Text-only models should use `format: "text"`.
+7. **Remote machines.** portal runs on the machine whose screen is shared. To reach it from an SSH session elsewhere, forward the port: `ssh -R 7878:127.0.0.1:7878 <host>`.
 
 Finish by having the user frame something harmless, then call `look` together so they see what you see. Show them a blacked-out secret if they have a test one handy.
 
