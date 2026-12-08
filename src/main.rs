@@ -317,6 +317,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        exclude_from_capture();
         let sh = self.shared.clone();
         let cfg = sh.cfg();
         let mut t = theme::get(&cfg.ui.theme);
@@ -737,4 +738,35 @@ fn human(n: u64) -> String {
 fn app_icon() -> egui::IconData {
     let img = image::load_from_memory(include_bytes!("../assets/icon-256.png")).expect("bundled icon").to_rgba8();
     egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
+}
+
+/// Keep portal's own windows (frame drawings, cards, picker) out of every capture, so
+/// the agent and screenshots see the screen, not portal. macOS: NSWindowSharingNone.
+fn exclude_from_capture() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let mut last = LAST.lock().unwrap();
+        if last.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        if app.is_null() {
+            return;
+        }
+        let wins: *mut AnyObject = msg_send![app, windows];
+        if wins.is_null() {
+            return;
+        }
+        let n: usize = msg_send![wins, count];
+        for i in 0..n {
+            let w: *mut AnyObject = msg_send![wins, objectAtIndex: i];
+            if !w.is_null() {
+                let _: () = msg_send![w, setSharingType: 0usize];
+            }
+        }
+    }
 }
