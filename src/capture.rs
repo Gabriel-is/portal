@@ -45,8 +45,17 @@ pub fn screen_access() -> bool {
         #[link(name = "CoreGraphics", kind = "framework")]
         unsafe extern "C" {
             fn CGPreflightScreenCaptureAccess() -> bool;
+            fn CGRequestScreenCaptureAccess() -> bool;
         }
-        unsafe { CGPreflightScreenCaptureAccess() }
+        static ASKED: std::sync::Once = std::sync::Once::new();
+        let ok = unsafe { CGPreflightScreenCaptureAccess() };
+        if !ok {
+            // Shows macOS's prompt (or adds portal to the list) the first time per launch.
+            ASKED.call_once(|| unsafe {
+                CGRequestScreenCaptureAccess();
+            });
+        }
+        ok
     }
     #[cfg(not(target_os = "macos"))]
     true
