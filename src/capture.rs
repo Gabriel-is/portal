@@ -1,131 +1,237 @@
-//! Captures the overlay's region a few times a second and keeps the frames that changed.
+//! Captures the overlay's region, filters it for privacy, and keeps the frames that changed (in memory only).
 
-use crate::state::{Frame, MAX_FRAMES, Region, Shared};
-use image::{DynamicImage, RgbaImage, imageops::FilterType};
+use crate::ocr;
+use crate::privacy::{self, Mapping};
+use crate::state::{AppInView, Frame, Region, Shared};
+use image::{DynamicImage, Rgba, RgbaImage, imageops::FilterType};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-const INTERVAL: Duration = Duration::from_millis(250);
-/// Longest edge of a stored frame, in pixels. Larger gains Claude nothing and costs tokens.
-const MAX_EDGE: u32 = 1440;
 const SIG_W: u32 = 48;
 const SIG_H: u32 = 32;
+/// Title bar height and the edge band that stays clickable while watching (points).
+pub const BAR: f32 = 28.0;
+pub const EDGE: f32 = 8.0;
 
 pub fn spawn(shared: Arc<Shared>) {
-    std::thread::Builder::new()
-        .name("capture".into())
-        .spawn(move || run(shared))
-        .expect("spawn capture thread");
+    let s = shared.clone();
+    std::thread::Builder::new().name("capture".into()).spawn(move || run(s)).expect("spawn capture");
+    std::thread::Builder::new().name("hover".into()).spawn(move || hover(shared)).expect("spawn hover");
+}
+
+/// Watch the mouse so the frame's edges and title bar take clicks while the inside passes them through.
+fn hover(shared: Arc<Shared>) {
+    loop {
+        std::thread::sleep(Duration::from_millis(33));
+        let ppp = shared.region.lock().unwrap().map(|r| r.ppp).unwrap_or(1.0);
+        let Some((x, y, w, h)) = *shared.window_rect.lock().unwrap() else { continue };
+        let over = ocr::cursor_pos(ppp).is_some_and(|(cx, cy)| {
+            let inside = cx >= x && cx < x + w && cy >= y && cy < y + h;
+            let interior = cx >= x + EDGE && cx < x + w - EDGE && cy >= y + BAR && cy < y + h - EDGE;
+            inside && !interior
+        });
+        if shared.over_chrome.swap(over, Ordering::Relaxed) != over {
+            shared.repaint();
+        }
+    }
 }
 
 fn run(shared: Arc<Shared>) {
     loop {
         let tick = Instant::now();
+        let cfg = shared.cfg();
         let region = *shared.region.lock().unwrap();
         if shared.is_watching() {
             if let Some(region) = region {
                 match grab(region) {
-                    Ok(img) => {
-                        *shared.last_error.lock().unwrap() = None;
-                        store(&shared, img);
-                    }
-                    Err(e) => {
-                        let mut last = shared.last_error.lock().unwrap();
-                        if last.as_deref() != Some(e.as_str()) {
-                            eprintln!("porthole: capture failed: {e}");
-                            *last = Some(e);
-                            shared.repaint();
-                        }
-                    }
+                    Ok(img) => match process(&shared, region, img) {
+                        Ok(()) => *shared.last_error.lock().unwrap() = None,
+                        Err(e) => set_error(&shared, e),
+                    },
+                    Err(e) => set_error(&shared, e),
                 }
             }
         }
-        // Expire captions and markers drawn by Claude.
-        {
-            let mut ov = shared.overlay.lock().unwrap();
-            let now = Instant::now();
-            let before = (ov.caption.is_some(), ov.markers.len());
-            if ov.caption.as_ref().is_some_and(|(_, until)| *until <= now) {
-                ov.caption = None;
-            }
-            ov.markers.retain(|m| m.until > now);
-            if before != (ov.caption.is_some(), ov.markers.len()) {
-                shared.repaint();
-            }
-        }
-        let spent = tick.elapsed();
-        std::thread::sleep(INTERVAL.saturating_sub(spent));
+        prune(&shared, cfg.capture.keep_seconds, cfg.capture.max_frames);
+        expire_overlay(&shared);
+        let interval = Duration::from_secs_f32(1.0 / cfg.capture.fps.max(0.2));
+        std::thread::sleep(interval.saturating_sub(tick.elapsed()));
     }
 }
 
-/// Capture `region` (screen points) from whichever monitor holds its centre.
+fn set_error(shared: &Shared, e: String) {
+    let mut last = shared.last_error.lock().unwrap();
+    if last.as_deref() != Some(e.as_str()) {
+        eprintln!("portal: {e}");
+        *last = Some(e);
+        shared.repaint();
+    }
+}
+
+fn prune(shared: &Shared, keep_seconds: u32, max_frames: usize) {
+    let mut frames = shared.frames.lock().unwrap();
+    // Always keep the newest frame: an unchanged screen is still the current screen.
+    while frames.len() > 1
+        && (frames.len() > max_frames || frames.front().is_some_and(|f| f.at.elapsed().as_secs() > keep_seconds as u64))
+    {
+        frames.pop_front();
+    }
+}
+
+fn expire_overlay(shared: &Shared) {
+    let mut ov = shared.overlay.lock().unwrap();
+    let now = Instant::now();
+    let before = (ov.caption.is_some(), ov.markers.len());
+    if ov.caption.as_ref().is_some_and(|(_, until)| *until <= now) {
+        ov.caption = None;
+    }
+    ov.markers.retain(|m| m.until > now);
+    if before != (ov.caption.is_some(), ov.markers.len()) {
+        shared.repaint();
+    }
+}
+
+/// xcap works in points on macOS and in physical pixels on Windows.
+pub fn unit(r: &Region) -> f32 {
+    if cfg!(target_os = "macos") { 1.0 } else { r.ppp }
+}
+
 fn grab(r: Region) -> Result<RgbaImage, String> {
-    // xcap works in points on macOS and in physical pixels on Windows.
-    let unit = if cfg!(target_os = "macos") { 1.0 } else { r.ppp };
-    let cx = ((r.x + r.w / 2.0) * unit) as i32;
-    let cy = ((r.y + r.h / 2.0) * unit) as i32;
-    let mon = xcap::Monitor::from_point(cx, cy).map_err(|e| format!("no monitor at region: {e}"))?;
+    let u = unit(&r);
+    let cx = ((r.x + r.w / 2.0) * u) as i32;
+    let cy = ((r.y + r.h / 2.0) * u) as i32;
+    let mon = xcap::Monitor::from_point(cx, cy).map_err(|e| format!("no monitor under the frame: {e}"))?;
+    let s = |e: xcap::XCapError| e.to_string();
     let (mx, my) = (mon.x().map_err(s)?, mon.y().map_err(s)?);
     let (mw, mh) = (mon.width().map_err(s)? as i32, mon.height().map_err(s)? as i32);
-
-    // Clamp the region to that monitor.
-    let x0 = ((r.x * unit) as i32 - mx).clamp(0, mw - 1);
-    let y0 = ((r.y * unit) as i32 - my).clamp(0, mh - 1);
-    let x1 = (((r.x + r.w) * unit) as i32 - mx).clamp(x0 + 1, mw);
-    let y1 = (((r.y + r.h) * unit) as i32 - my).clamp(y0 + 1, mh);
+    let x0 = ((r.x * u) as i32 - mx).clamp(0, mw - 1);
+    let y0 = ((r.y * u) as i32 - my).clamp(0, mh - 1);
+    let x1 = (((r.x + r.w) * u) as i32 - mx).clamp(x0 + 1, mw);
+    let y1 = (((r.y + r.h) * u) as i32 - my).clamp(y0 + 1, mh);
     mon.capture_region(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32)
-        .map_err(|e| format!("{e} (on macOS, grant Screen Recording to the app that launched porthole)"))
+        .map_err(|e| format!("capture failed: {e} (on macOS, grant Screen Recording to portal)"))
 }
 
-fn s(e: impl std::fmt::Display) -> String {
-    e.to_string()
+fn signature(img: &RgbaImage) -> Vec<u8> {
+    DynamicImage::ImageRgba8(image::imageops::thumbnail(img, SIG_W, SIG_H)).to_luma8().into_raw()
 }
 
-fn store(shared: &Shared, img: RgbaImage) {
-    let mut img = DynamicImage::ImageRgba8(img);
-    let (w, h) = (img.width(), img.height());
-    if w.max(h) > MAX_EDGE {
-        let k = MAX_EDGE as f32 / w.max(h) as f32;
-        img = img.resize_exact((w as f32 * k) as u32, (h as f32 * k) as u32, FilterType::Triangle);
-    }
-    let sig = img.resize_exact(SIG_W, SIG_H, FilterType::Triangle).to_luma8().into_raw();
-
-    {
-        let frames = shared.frames.lock().unwrap();
-        if let Some(last) = frames.back() {
-            if last.width == img.width() && last.height == img.height() && !changed(&last.sig, &sig) {
-                return;
-            }
+fn process(shared: &Shared, region: Region, mut img: RgbaImage) -> Result<(), String> {
+    let cfg = shared.cfg();
+    let sig = signature(&img);
+    if let Some(last) = shared.frames.lock().unwrap().back() {
+        if !changed(&last.sig, &sig) {
+            return Ok(());
         }
     }
 
-    let rgb = img.to_rgb8();
-    let mut jpeg = Vec::new();
-    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80);
-    if let Err(e) = rgb.write_with_encoder(enc) {
-        eprintln!("porthole: jpeg encode failed: {e}");
-        return;
+    // 1. Black out blocked apps.
+    let wins = privacy::windows(&cfg.privacy, unit(&region));
+    let m = Mapping {
+        rx: region.x,
+        ry: region.y,
+        sx: img.width() as f32 / region.w,
+        sy: img.height() as f32 / region.h,
+        iw: img.width(),
+        ih: img.height(),
+    };
+    let hidden_windows = privacy::mask_blocked(&mut img, &wins, &m);
+    let apps: Vec<AppInView> = privacy::visible(&wins, &m)
+        .into_iter()
+        .map(|(i, share)| {
+            let w = &wins[i];
+            AppInView {
+                app: if w.blocked { "(hidden by privacy settings)".into() } else { w.app.clone() },
+                title: if w.blocked || !cfg.privacy.share_window_titles { String::new() } else { w.title.clone() },
+                share,
+                focused: w.focused,
+            }
+        })
+        .collect();
+
+    // 2. Find text on screen and black out anything that looks like a secret.
+    let (text, hidden_secrets) = if cfg.privacy.redact_secrets {
+        match redact_secrets(&mut img, &cfg, &shared.detector.read().unwrap()) {
+            Ok((t, n)) => (Some(t), n),
+            Err(e) if cfg.privacy.fail_closed => {
+                return Err(format!("{e}; frame withheld because secret redaction is on (privacy.fail_closed)"));
+            }
+            Err(e) => {
+                eprintln!("portal: OCR failed, sending unredacted: {e}");
+                (None, 0)
+            }
+        }
+    } else {
+        (None, 0)
+    };
+
+    // 3. Shrink and encode.
+    let mut img = DynamicImage::ImageRgba8(img);
+    let (w, h) = (img.width(), img.height());
+    let edge = cfg.capture.max_edge;
+    if w.max(h) > edge {
+        let k = edge as f32 / w.max(h) as f32;
+        img = img.resize_exact(((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), FilterType::Triangle);
     }
+    if cfg.capture.grayscale {
+        img = DynamicImage::ImageLuma8(img.to_luma8());
+    }
+    let jpeg = encode(&img, cfg.capture.jpeg_quality)?;
+
     let frame = Frame {
         id: shared.next_id.fetch_add(1, Ordering::Relaxed),
         at: Instant::now(),
-        wall: SystemTime::now(),
-        width: rgb.width(),
-        height: rgb.height(),
+        width: img.width(),
+        height: img.height(),
         jpeg,
         sig,
+        text,
+        apps,
+        hidden_secrets,
+        hidden_windows,
     };
     let mut frames = shared.frames.lock().unwrap();
     frames.push_back(frame);
-    while frames.len() > MAX_FRAMES {
-        frames.pop_front();
-    }
     shared.new_frame.notify_all();
+    Ok(())
 }
 
-/// True when the thumbnails differ enough to count as a visible change
-/// (a typed character or cursor blink in a small region does count; JPEG-level noise does not).
+/// OCR the image, black out lines that look like secrets, and return the scrubbed text (reading order).
+pub fn redact_secrets(img: &mut RgbaImage, cfg: &crate::config::Config, det: &privacy::Detector) -> Result<(Vec<String>, usize), String> {
+    let lines = ocr::recognize(img, cfg.privacy.ocr_level == "accurate")?;
+    let mut hidden = 0;
+    let mut out = Vec::with_capacity(lines.len());
+    for l in &lines {
+        if det.is_secret(&l.text) {
+            hidden += 1;
+            let pad = (l.h * 0.25).max(3.0);
+            privacy::fill(
+                img,
+                (l.x - pad).max(0.0) as u32,
+                (l.y - pad).max(0.0) as u32,
+                (l.x + l.w + pad) as u32,
+                (l.y + l.h + pad) as u32,
+                Rgba([0, 0, 0, 255]),
+            );
+        }
+        out.push(det.scrub(&l.text));
+    }
+    Ok((out, hidden))
+}
+
+pub fn encode(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
+    let mut jpeg = Vec::new();
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality);
+    match img {
+        DynamicImage::ImageLuma8(g) => g.write_with_encoder(enc),
+        other => other.to_rgb8().write_with_encoder(enc),
+    }
+    .map_err(|e| format!("jpeg encode failed: {e}"))?;
+    Ok(jpeg)
+}
+
+/// True when the thumbnails differ enough to count as a visible change.
 fn changed(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return true;

@@ -1,0 +1,7 @@
+{
+  "name": "portal",
+  "owner": { "name": "portal contributors" },
+  "plugins": [
+    { "name": "portal", "source": "./", "description": "Screen overlay MCP server with on-device privacy filtering, plus the skill for using and configuring it." }
+  ]
+}

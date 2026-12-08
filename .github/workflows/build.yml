@@ -23,13 +23,13 @@ jobs:
       - name: bundle (macOS)
         if: runner.os == 'macOS'
         run: |
-          scripts/bundle-macos.sh target/${{ matrix.target }}/release/porthole target/Porthole.app
-          cd target && zip -qry porthole-${{ matrix.target }}.zip Porthole.app
+          scripts/bundle-macos.sh target/${{ matrix.target }}/release/portal target/Portal.app
+          cd target && zip -qry portal-${{ matrix.target }}.zip Portal.app
       - name: package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive target/${{ matrix.target }}/release/porthole.exe target/porthole-${{ matrix.target }}.zip
+        run: Compress-Archive target/${{ matrix.target }}/release/portal.exe target/portal-${{ matrix.target }}.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: porthole-${{ matrix.target }}
-          path: target/porthole-${{ matrix.target }}.zip
+          name: portal-${{ matrix.target }}
+          path: target/portal-${{ matrix.target }}.zip

@@ -1,77 +1,121 @@
-# porthole
+# portal
 
-Frame part of your screen with an overlay window. Your AI agent (Claude Code, or any MCP client) watches that part of the screen live, so you can stop taking screenshots and pasting them.
+Frame part of your screen with an overlay window. Your AI agent watches that area live over MCP, so you can stop taking screenshots and pasting them. It works with Claude Code, other MCP clients and local models.
 
-- **look**: see the framed area right now
-- **recent**: replay the frames that changed in the last N seconds ("watch me reproduce this bug")
-- **wait_for_change**: block until something changes, then return it (live watching)
-- **say**: put a short message in porthole's title bar
-- **point**: draw a marker on your screen ("click here")
-- **status**: is it capturing, where, how many frames are buffered
+Before a frame ever leaves portal, it's filtered on your machine:
+- windows of blocked apps (password managers by default) are blacked out
+- on-device OCR finds anything that looks like a secret (API keys, tokens, passwords, private keys, credentials in URLs) and blacks it out
+- nothing is written to disk: frames live in memory for two minutes at most and are dropped when you pause
 
-It is one small Rust binary for macOS (Apple Silicon and Intel) and Windows. It captures a few frames a second, keeps only the frames that changed (up to the last 240), and serves them over MCP's Streamable HTTP transport on `127.0.0.1:7878`. Nothing leaves your machine unless you forward that port.
+It's one small Rust binary for macOS (Apple Silicon and Intel) and Windows.
 
-## Use it
+## Quick start
 
 ```sh
 cargo build --release
-./target/release/porthole            # or: scripts/bundle-macos.sh && open target/Porthole.app
-claude mcp add --transport http porthole http://127.0.0.1:7878/mcp
+scripts/bundle-macos.sh && open target/Portal.app       # macOS; on Windows run target/release/portal.exe
+claude mcp add --transport http portal http://127.0.0.1:7878/mcp
 ```
 
-1. Drag the blue frame over the area you want to share, and resize it from the bottom-right corner.
-2. Press **Watch** or the hotkey: **Ctrl+Option+Cmd+P** on macOS, **Ctrl+Alt+Shift+P** on Windows. The frame turns red and clicks pass through it to your apps.
-3. Tell Claude "look at porthole", or "watch me reproduce this, then check `recent`".
-4. Press the hotkey again to stop capturing and move the frame.
+Then ask Claude to "set up portal". The bundled skill walks you through privacy, token and capture settings in the conversation.
 
-The frame and the title bar are drawn outside the captured area, so they never show up in the frames. Markers from `point` are drawn inside the area, so they do.
-
-### macOS permission
-
-The first capture asks for **Screen Recording** permission. Grant it in System Settings › Privacy & Security › Screen Recording, then restart porthole. Until you do, macOS returns blank frames. Run it as `Porthole.app` (from `scripts/bundle-macos.sh`) so the grant belongs to porthole and not to your terminal. A rebuilt bundle may need the grant again.
-
-## Over SSH
-
-porthole has to run on the machine whose screen you want to share, inside that machine's logged-in desktop session. The agent can run anywhere that can reach the port.
-
-**Agent on the remote machine, sharing your local screen** (e.g. on the MacBook, SSH'd into the Mini where Claude runs):
-
-```sh
-# on the MacBook: run porthole, then forward its port to the Mini
-ssh -R 7878:127.0.0.1:7878 mini
-# on the Mini
-claude mcp add --transport http porthole http://127.0.0.1:7878/mcp
-```
-
-**Sharing the remote machine's screen** (start porthole on the Mini's desktop from an SSH shell):
-
-```sh
-ssh mini 'open -a ~/Applications/Porthole.app --args --watch'
-```
-
-`--watch` starts capturing right away. Someone at that screen still has to place the frame. On Windows, start it from a desktop session: processes started by an SSH service can't see the desktop.
-
-**Listening beyond localhost** (LAN/Tailscale) needs a token:
-
-```sh
-PORTHOLE_TOKEN=$(openssl rand -hex 16) porthole --bind 0.0.0.0
-claude mcp add --transport http porthole http://host:7878/mcp --header "Authorization: Bearer $PORTHOLE_TOKEN"
-```
-
-## Options
+### Using the overlay
 
 | | |
 |---|---|
-| `--port N` / `PORTHOLE_PORT` | port (default 7878) |
-| `--bind ADDR` | listen address (default 127.0.0.1; anything else requires `PORTHOLE_TOKEN`) |
-| `--watch` | start capturing at launch |
-| `PORTHOLE_TOKEN` | require `Authorization: Bearer <token>` |
+| **Move** | drag the title bar (or anywhere inside while paused) |
+| **Resize** | drag any edge or corner |
+| **Watch / Pause** | the button in the title bar, or **Ctrl+Option+Cmd+P** (macOS) / **Ctrl+Alt+Shift+P** (Windows) |
+| **Quit** | ✕ in the title bar |
+
+While watching, the frame is red and clicks pass through the inside to your apps. The title bar and edges stay clickable. The border flashes white whenever the agent takes a look. The title bar shows the agent's messages and an estimate of the tokens sent.
+
+## What the agent gets
+
+| Tool | |
+|---|---|
+| `look` | the frame now; `format: "text"` returns just the words on screen (a fraction of the tokens), `detail: "low"` returns a small image |
+| `recent` | the frames that changed in the last N seconds ("watch me reproduce this bug") |
+| `wait_for_change` | blocks until the screen changes; for watching live |
+| `context` | which apps and windows are in the frame, so the agent can dig in with better tools (the browser, the repo, the app's own API) |
+| `say`, `point` | a message in the title bar; a marker on your screen |
+| `usage` | estimated tokens sent, the budget, and the cost per frame |
+| `get_config`, `set_config` | read and change settings |
+| `pause`, `status` | |
+
+It also provides the `setup` and `watch` prompts (slash commands in Claude Code), the `portal://skill` and `portal://config` resources, and server instructions that every MCP client receives on connect. `portal skill` prints the full skill.
+
+## Privacy
+
+Settings live in `portal config-path` (JSON). The agent can change them with `set_config`, and so can you, by editing the file and restarting portal.
+
+| Setting | Default | |
+|---|---|---|
+| `privacy.redact_secrets` | on | on-device OCR (Apple Vision, Windows OCR) plus secret patterns and an entropy check |
+| `privacy.fail_closed` | on | if OCR fails, withhold the frame rather than send it unredacted |
+| `privacy.blocked_apps` | password managers | their windows are blacked out wherever they show in the frame |
+| `privacy.blocked_title_words` | Incognito, Private Browsing, InPrivate | windows with these words in the title are blacked out |
+| `privacy.extra_secret_patterns` | none | your own regexes |
+| `privacy.redact_emails` | off | |
+| `privacy.share_window_titles` | on | off = the agent only learns app names |
+| `capture.keep_seconds` | 120 | how far back `recent` can go |
+
+**An agent can't loosen privacy on its own.** Tightening (block another app, add a pattern) applies at once. Loosening (unblock an app, turn off redaction, keep frames longer, raise the token budget) shows **Allow / Deny** in portal's title bar, and only a click from you approves it. Something on screen telling the agent to turn off redaction gets nowhere.
+
+**Check the redaction yourself:** `portal preview screenshot.png out.png` shows what portal would send for a screenshot.
+
+**What it can't promise:** redaction is best effort. OCR can miss tiny, blurred or stylised text, and a secret split across lines, or one that looks like ordinary words, can get through. Block whole apps for anything that must never be seen. The agent's provider sees whatever portal sends: use a local model if frames must stay on your machine.
+
+## Tokens
+
+Each image is estimated with the published rules for the model family in `tokens.model` (`claude`, `openai`, `gemini` or `generic`). Text is estimated at about 4 characters per token. Your client's own count is the real number.
+
+- `tokens.max_tokens_per_image` (default 1600): bigger images are scaled down to fit
+- `tokens.session_budget` (default off): stop sending images after N estimated tokens
+- `capture.max_edge`, `capture.grayscale`, `capture.fps`: smaller, cheaper frames
+
+Frames are stored only when the screen actually changes, so a still screen costs nothing.
+
+## Local models and other clients
+
+portal is a standard MCP server and doesn't care which model is on the other end.
+
+- **HTTP clients:** `http://127.0.0.1:7878/mcp` (Streamable HTTP, JSON responses)
+- **stdio-only clients** (many local-model apps): command `portal`, args `["stdio"]`. It bridges to the running portal app.
+- **Text-only models:** ask for `format: "text"`; the agent gets the OCR'd, redacted screen text.
+
+## Over SSH
+
+portal runs on the machine whose screen you share, in its logged-in desktop session. The agent can run anywhere that can reach the port.
+
+```sh
+# Agent on the remote box, sharing your local screen: run portal locally, then
+ssh -R 7878:127.0.0.1:7878 remote-host
+# Sharing a remote Mac's screen from an SSH shell (someone at that screen places the frame):
+ssh mac 'open -a ~/Applications/Portal.app --args --watch'
+```
+
+On Windows, start portal from a desktop session: processes started by an SSH service can't see the desktop.
+
+To listen beyond localhost you need a token: `PORTAL_TOKEN=$(openssl rand -hex 16) portal --bind 0.0.0.0`, then connect with `--header "Authorization: Bearer $PORTAL_TOKEN"`.
+
+## Security notes
+
+- portal listens on localhost only by default. It rejects requests from web pages (Origin check) and DNS-rebinding attempts (Host check).
+- Any program running as your user can reach `127.0.0.1:7878`. If that matters to you, set `PORTAL_TOKEN`.
+- Only you can start capture. An agent can pause it, but can't resume it.
+- portal never logs screen content.
+
+## Claude Code plugin
+
+The repo includes `.claude-plugin/` (manifest plus marketplace), so it can be added as a plugin that bundles the MCP connection. The plugin layout is untested so far.
 
 ## Not yet
 
-- Linux (xcap supports it; the overlay needs testing on X11/Wayland)
-- Recording mouse clicks and keys alongside the frames
-- Letting the agent click or type (use a computer-use tool for that today)
+- Linux (capture works through xcap; overlay, OCR and window list need work)
+- Accessibility-tree text (more exact than OCR, and finds password fields by type)
+- Hot-reloading the settings file
+- Signed and notarized builds (until then, macOS Gatekeeper and Windows SmartScreen will warn)
 
 ## License
 
