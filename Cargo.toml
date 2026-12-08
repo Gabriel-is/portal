@@ -1,0 +1,19 @@
+[package]
+name = "porthole"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Frame part of your screen; AI agents watch it over MCP"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+xcap = "0.9"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+tiny_http = "0.12"
+serde_json = "1"
+base64 = "0.22"
+global-hotkey = "0.11"
+
+[profile.release]
+opt-level = 3
+strip = true

@@ -1,0 +1,35 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - run: cargo build --release --target ${{ matrix.target }}
+      - name: bundle (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          scripts/bundle-macos.sh target/${{ matrix.target }}/release/porthole target/Porthole.app
+          cd target && zip -qry porthole-${{ matrix.target }}.zip Porthole.app
+      - name: package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive target/${{ matrix.target }}/release/porthole.exe target/porthole-${{ matrix.target }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: porthole-${{ matrix.target }}
+          path: target/porthole-${{ matrix.target }}.zip
