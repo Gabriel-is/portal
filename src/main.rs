@@ -142,7 +142,8 @@ fn main() -> eframe::Result {
             .with_decorations(false)
             .with_transparent(true)
             .with_has_shadow(false)
-            .with_always_on_top(),
+            .with_always_on_top()
+            .with_icon(std::sync::Arc::new(app_icon())),
         ..Default::default()
     };
     let watch = args.watch;
@@ -586,4 +587,9 @@ impl eframe::App for App {
 
 fn human(n: u64) -> String {
     if n >= 1000 { format!("{:.1}k", n as f64 / 1000.0) } else { n.to_string() }
+}
+
+fn app_icon() -> egui::IconData {
+    let img = image::load_from_memory(include_bytes!("../assets/icon-256.png")).expect("bundled icon").to_rgba8();
+    egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
 }

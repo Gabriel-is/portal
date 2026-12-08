@@ -8,7 +8,7 @@ description = "Frame part of your screen; AI agents watch it over MCP"
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 xcap = "0.9"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "ico"] }
 tiny_http = "0.12"
 serde_json = "1"
 base64 = "0.22"
@@ -21,6 +21,12 @@ raw-window-handle = "0.6"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 sha2 = "0.11"
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+resvg = "0.45"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
