@@ -26,5 +26,16 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
   <key>NSScreenCaptureUsageDescription</key><string>Portal shares the screen area you frame with your AI agent.</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$OUT" >/dev/null 2>&1 || echo "note: codesign not available; bundle is unsigned"
+# Sign with a real identity when there is one (PORTAL_SIGN_IDENTITY, else the first
+# Developer ID / Apple Development identity). macOS ties Screen Recording permission to
+# the signature: an ad-hoc signature changes every build, so the permission is lost on
+# each rebuild; a real identity keeps it.
+ID=${PORTAL_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -1)}
+[ -z "$ID" ] && ID=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development:.*\)"/\1/p' | head -1)
+if [ -n "$ID" ] && codesign --force --timestamp=none --sign "$ID" "$OUT" >/dev/null 2>&1; then
+  echo "signed with a stable identity"
+else
+  codesign --force --sign - "$OUT" >/dev/null 2>&1 || echo "note: codesign not available; bundle is unsigned"
+  echo "note: ad-hoc signature; Screen Recording must be re-allowed after each rebuild"
+fi
 echo "built $OUT"
