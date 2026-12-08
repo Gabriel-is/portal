@@ -161,3 +161,12 @@ Phases: (1) manual hotkey recording + local transcript + `listen`; (2) auto-reco
 - Windows: never run on a real machine yet; CI builds it.
 - Updater: needs the GitHub repo created and a tagged release to test end to end.
 - Settings file hot-reload.
+
+## 1d. Show the user what Claude can't see
+
+When part of the framed area doesn't reach the agent, say so on the screen itself, where the user is looking:
+- **Hidden areas:** after each capture, outline every redacted bar and blocked window inside the frame (a hatched box with a small "hidden from Claude" tag). The rectangles come from mask_blocked and redact_secrets, mapped back to screen points.
+- **Whole frame blind:** no Screen Recording access, paused, frame hidden, or the last capture failed or came back blank. Tint the frame border grey with a one-line reason and a fix button (for example "No screen access, open Settings").
+- **Off-screen or covered:** in window mode (1b), when the watched window is minimised, on another Space or covered, badge the frame "watching from the background" or "can't see: minimised".
+- **Portal's own windows** (cards, toasts) are excluded from frames, and the frame says so, so the user knows their checklist isn't being sent.
+- The same facts go to the agent in the capture's text ("2 areas hidden, reason: secrets"), so both sides agree on what was missing.
