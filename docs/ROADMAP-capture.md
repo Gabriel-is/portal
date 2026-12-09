@@ -185,6 +185,7 @@ When part of the framed area doesn't reach the agent, say so on the screen itsel
 1. A bar ends at the containing window or text column, never the frame edge.
 2. Where OCR word boxes are reliable, a bar covers the matched token plus padding. It falls back to the whole line when confidence is low.
 3. Keep the 60% vertical padding.
+   Round-4 examples to fix: a TextEdit hit hid a safe line 7 ("hello world, this line is safe") along with lines 1–6, and the band ran past TextEdit over the terminal next to it. One card line hid about 3 lines.
 4. Each hide names its rule ([entropy], [mixed-token], [pattern], [card], [title-word], [blocked-app]) in the overlay tag and in the agent's privacy note.
 
 **Next: overrides, reveal, sent-to-AI log**
@@ -200,3 +201,10 @@ Portal already spots secrets on screen. Let the user capture one into the macOS 
 - The value is scrubbed from stdout/stderr (the exact value and its base64/URL-encoded forms) before anything reaches the agent.
 - There's no "print the value" path. List results show names only, with when each was added and last used.
 - It replaces "open a terminal and paste your key" steps.
+
+## 0b. Portal as an event source: a cheap watcher wakes the main session (Gabe, 2026-12-09)
+
+- **Event hooks:** run a command or POST to a local webhook on screenshot, checklist tick, focus/app change and smart-watch triggers (1c), alongside next_input.
+- **Cheap pre-reader:** a headless `claude -p --model haiku` (or a small Sonnet session) consumes the events, reads low-detail or text frames, and decides what matters.
+- **Only the need-to-know** goes to the main session (a cross-session message or the bus), so the expensive session wakes only when it should.
+- **Later:** A/B-test the pre-reader model and thresholds.
