@@ -157,10 +157,12 @@ impl Snip {
             let path = save_as(&img, &cfg, "_unredacted")?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let what = if self.copy_path {
-                ctx.copy_text(path.display().to_string());
+                copy_path_text(ctx, &path.display().to_string());
                 "path copied"
             } else {
+                if !copy_image_file(&path) {
                 ctx.copy_image(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()));
+            }
                 "image copied"
             };
             return Ok(format!("UNREDACTED: saved {name} · {what} · not shared with agents"));
@@ -170,10 +172,12 @@ impl Snip {
         shared.push_input("screenshot", format!("{w}×{h} screenshot{}", if hidden > 0 { format!(", {hidden} area(s) hidden") } else { String::new() }), Some(path.display().to_string()));
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let what = if self.copy_path {
-            ctx.copy_text(path.display().to_string());
+            copy_path_text(ctx, &path.display().to_string());
             "path copied"
         } else {
-            ctx.copy_image(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()));
+            if !copy_image_file(&path) {
+                ctx.copy_image(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()));
+            }
             "image copied"
         };
         let priv_note = if hidden > 0 { format!(" · {hidden} hidden") } else { String::new() };
@@ -264,5 +268,39 @@ mod tests {
         assert!(!dir.join("portal_old.png").exists());
         assert!(dir.join("mine_old.png").exists() && dir.join("portal_new.png").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Put text on the clipboard. On macOS write the general pasteboard directly: egui's copy
+/// can be lost when the screenshot overlay closes in the same frame.
+fn copy_path_text(ctx: &egui::Context, text: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        if let Ok(mut child) = std::process::Command::new("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn() {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            if child.wait().is_ok_and(|s| s.success()) {
+                return;
+            }
+        }
+    }
+    ctx.copy_text(text.to_string());
+}
+
+/// Copy a saved PNG/JPG to the macOS pasteboard as an image. False if that didn't work.
+fn copy_image_file(path: &std::path::Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let class = if path.extension().is_some_and(|e| e == "jpg") { "JPEG picture" } else { "«class PNGf»" };
+        let p = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!("set the clipboard to (read (POSIX file \"{p}\") as {class})");
+        return std::process::Command::new("/usr/bin/osascript").args(["-e", &script]).output().is_ok_and(|o| o.status.success());
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = path;
+        false
     }
 }

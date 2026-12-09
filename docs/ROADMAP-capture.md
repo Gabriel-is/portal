@@ -181,7 +181,7 @@ When part of the framed area doesn't reach the agent, say so on the screen itsel
 
 ## 1e. Tighter hides, and the user in control of them (Gabe, 2026-12-09)
 
-**0.5.3: tighter hides**
+**0.5.4: tighter hides**
 1. A bar ends at the containing window or text column, never the frame edge.
 2. Where OCR word boxes are reliable, a bar covers the matched token plus padding. It falls back to the whole line when confidence is low.
 3. Keep the 60% vertical padding.

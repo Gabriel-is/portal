@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3
+
+- **Screenshot copying is reliable on Mac.** Ctrl+Option+Enter now really puts the file path on your clipboard, and Option+Enter puts the image there, written straight to the macOS clipboard.
+
 ## 0.5.2
 
 - **Unredacted screenshots stay private.** Shift-screenshots now go to a private folder (screenshots/private, only your user can open it), are never listed to agents, and are deleted after a day. Before, an agent asking for recent screenshots could see one listed.
