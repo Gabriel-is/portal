@@ -223,13 +223,15 @@ impl Panel {
         step(ui, "5", "Mind the tokens", "Frames are only kept when the screen changes. The title bar shows an estimate of tokens sent; set a budget or a smaller image size in Settings.");
         card(ui, t, |ui| {
             ui.label(RichText::new("Connect an agent").strong());
-            ui.label("Claude Code:");
+            // The command holds the full app path, which is wider than the panel: keep the
+            // Copy button on the label's row and let the command wrap below it.
             ui.horizontal(|ui| {
-                ui.code(&add);
+                ui.label("Claude Code:");
                 if ui.small_button("Copy").clicked() {
                     ui.ctx().copy_text(add.clone());
                 }
             });
+            ui.add(egui::Label::new(RichText::new(&add).code()).wrap());
             ui.label(format!("HTTP clients: http://127.0.0.1:{}/mcp with header Authorization: Bearer <portal token>", sh.port));
             ui.label(RichText::new("Then ask it to \"set up portal\". It can walk you through every setting.").color(t.text_weak));
         });

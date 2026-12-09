@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.5
+
+- **Copy button is back in reach.** In How it works, the Connect an agent command no longer runs off the right edge: Copy sits next to the label and the command wraps underneath.
+
 ## 0.5.4
 
 - **Allow and Deny are easier to hit.** Wider buttons that don't wrap, with space between them so you don't click the wrong one.
