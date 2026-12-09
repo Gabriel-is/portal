@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0
+
+- **Portal a window.** The Windows button lists your windows. Tick any to let your agent see them even when they're covered, or Frame it to snap the frame around one.
+- **See what Claude can't.** Hidden areas get an orange outline inside the frame, the status bar counts them, and a failed capture dims the frame with the reason.
+- **Portal stays out of the picture.** The checklist card, the picker and those outlines are never captured, even inside a full-screen frame.
+- **Errs on the side of hiding.** Long mixed-case keys are hidden even when they're too small to read cleanly, and text after a hidden part is dropped. Taller black bars.
+- **Shift for an unredacted screenshot.** Hold Shift as you let go. It's yours only: agents are never told about it.
+- **Your screen stays yours.** Each user on the Mac gets their own port and a private access token, so a work account's agents can't see a personal screen, or the other way round. Connect with `portal connect`.
+- **Easier-to-grab card.** A real grab bar with a hand cursor.
+- **Fixes.** `look` no longer hangs through `portal stdio` (large replies arrived broken, and requests queued behind long waits). Normal names like `aarch64-unknown-linux-gnu` aren't hidden anymore. `status` reports the app and bridge versions.
+
 ## 0.4.0
 
 - **Screenshots.** Alt+Enter freezes the screen; drag a box and it's saved and copied. Ctrl+Alt+Enter copies just the file path instead.

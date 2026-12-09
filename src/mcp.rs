@@ -57,7 +57,20 @@ fn is_local_host(h: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "[::1]")
 }
 
+/// This app's version and git commit, e.g. "0.5.0 (3fa9b97)".
+pub fn build_id() -> String {
+    let c = env!("PORTAL_COMMIT");
+    if c.is_empty() { env!("CARGO_PKG_VERSION").to_string() } else { format!("{} ({c})", env!("CARGO_PKG_VERSION")) }
+}
+
+thread_local! {
+    /// The `portal stdio` build that forwarded the current request, if any.
+    static BRIDGE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 fn handle(mut req: tiny_http::Request, shared: &Shared, token: Option<&str>, local_only: bool) {
+    let bridge = get_header(&req, "X-Portal-Bridge").map(str::to_string);
+    BRIDGE.with(|b| *b.borrow_mut() = bridge);
     let respond = |req: tiny_http::Request, code: u16, body: String| {
         let resp = tiny_http::Response::from_string(body)
             .with_status_code(code)
@@ -683,6 +696,8 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
             let region = *shared.region.lock().unwrap();
             let frames = shared.frames.lock().unwrap();
             ok(vec![text(json!({
+                "version": build_id(),
+                "bridge": BRIDGE.with(|b| b.borrow().clone()).unwrap_or_else(|| "none (direct HTTP, or a bridge older than 0.5.0)".into()),
                 "watching": shared.is_watching(),
                 "hotkey": shared.watch_key(),
                 "region_points": region.map(|r| json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h, "scale": r.ppp})),
