@@ -343,7 +343,7 @@ pub fn redact_secrets(img: &mut RgbaImage, cfg: &crate::config::Config, det: &pr
         words.iter().any(|w| t.contains(w.as_str()))
     };
     let mut blocked: Vec<bool> = lines.iter().map(|l| blocked_text(l)).collect();
-    // A blocked heading ("work mini") also hides the list under it: lines in the same
+    // A blocked heading (e.g. a work account name) also hides the list under it: lines in the same
     // column that follow without a big gap. Errs on the side of hiding.
     for i in 0..lines.len() {
         if !blocked[i] {
