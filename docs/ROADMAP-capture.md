@@ -214,3 +214,13 @@ Portal already spots secrets on screen. Let the user capture one into the macOS 
 Passed: 1 covered window watched directly, 2 Frame it, 3 fake secrets hidden, 4 card absent from captures, 5 card drag, 6 no half digits, 9 TextEdit stand-in block plus Allow/Deny both ways, 10 Rex work tab blacked out.
 Failed, with fixes in 0.5.2–0.5.4 (retest after the reset): 7 unredacted shots listed in recent_captures (0.5.2); 8 Ctrl+Option+Enter copied no path (0.5.3), plus an unexplained "resize" when the overlay dimmed (get details).
 Also retest: the Rex sidebar section hide (0.5.1). Note the frame now spans both monitors (3426 pt).
+
+## After-reset bugs and asks (Gabe via mesh, 2026-12-09, on 0.5.0)
+
+- **BUG: frozen after minimise.** Watch/pause by hotkey works. Minimise Portal, press the hotkey (plus stray combos; macOS beeps), then restore from the Dock: Portal no longer responds (hotkey, buttons, X). Dock → Quit works. Suspects:
+  - the minimise button calls set_watching(false) and Minimized(true); the hotkey's toggle_requested then runs while minimised
+  - the viewport stops repainting or getting input once restored
+  - snip/hold_escape or a pending Allow stuck modal
+
+  Repro: minimise, press hotkeys, restore. Check for a repaint after restore (ViewportCommand::Focus / RequestRepaint on Visible), and that the viewport is un-minimised whenever a hotkey fires.
+- **Idle mode without the big overlay.** Assign the frame to a window and toggle watching without a full overlay while paused. Add a setting, "when paused: hide overlay / thin border only / full overlay", that follows the assigned window. Pairs with the "● N hidden" normal display.
