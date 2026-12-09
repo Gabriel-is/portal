@@ -178,3 +178,16 @@ When part of the framed area doesn't reach the agent, say so on the screen itsel
 - **Off-screen or covered:** in window mode (1b), when the watched window is minimised, on another Space or covered, badge the frame "watching from the background" or "can't see: minimised".
 - **Portal's own windows** (cards, toasts) are excluded from frames, and the frame says so, so the user knows their checklist isn't being sent.
 - The same facts go to the agent in the capture's text ("2 areas hidden, reason: secrets"), so both sides agree on what was missing.
+
+## 1e. Tighter hides, and the user in control of them (Gabe, 2026-12-09)
+
+**0.5.2: tighter hides**
+1. A bar ends at the containing window or text column, never the frame edge.
+2. Where OCR word boxes are reliable, a bar covers the matched token plus padding. It falls back to the whole line when confidence is low.
+3. Keep the 60% vertical padding.
+4. Each hide names its rule ([entropy], [mixed-token], [pattern], [card], [title-word], [blocked-app]) in the overlay tag and in the agent's privacy note.
+
+**Next: overrides, reveal, sent-to-AI log**
+- **Overrides:** click a hidden area to choose "allow this exact text", "allow this rule in this app", or the reverse, "hide this too" by dragging a region. Allowing loosens privacy, so it only works by the user's own click on screen, never through set_config without Allow.
+- **Reveal toggle:** a switch or hotkey that shows the user, on their own screen only, what's under the hidden areas, with the hatched outline staying. Agents still get only the redacted frame.
+- **Sent-to-AI log:** an option to keep every frame and every piece of text actually sent, exactly as sent, with the time, the calling client or session, and the tool. Browsable in the app, with a retention setting (days or MB) and a Clear button. A side-by-side view of the hidden parts is for the user's eyes only and never sent.
