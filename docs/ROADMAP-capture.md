@@ -189,5 +189,14 @@ When part of the framed area doesn't reach the agent, say so on the screen itsel
 
 **Next: overrides, reveal, sent-to-AI log**
 - **Overrides:** click a hidden area to choose "allow this exact text", "allow this rule in this app", or the reverse, "hide this too" by dragging a region. Allowing loosens privacy, so it only works by the user's own click on screen, never through set_config without Allow.
-- **Reveal toggle:** a switch or hotkey that shows the user, on their own screen only, what's under the hidden areas, with the hatched outline staying. Agents still get only the redacted frame.
+- **Testing mode vs normal mode** (corrected 2026-12-09: no peeking under hides). Testing mode shows the orange "hidden from Claude" outlines, as now. Normal mode keeps them out of the way: just a small dot by the watch indicator with a count ("● 3 hidden"). A setting and a hotkey switch between them.
 - **Sent-to-AI log:** an option to keep every frame and every piece of text actually sent, exactly as sent, with the time, the calling client or session, and the tool. Browsable in the app, with a retention setting (days or MB) and a Clear button. A side-by-side view of the hidden parts is for the user's eyes only and never sent.
+
+## 1f. Vault: agents use secrets without seeing them (Gabe, 2026-12-09)
+
+Portal already spots secrets on screen. Let the user capture one into the macOS Keychain (Windows Credential Manager) under a name taken from the line (e.g. `GITHUB_TOKEN=…` becomes GITHUB_TOKEN). Agents then use it without ever seeing it:
+- `portal run --env GITHUB_TOKEN -- gh auth status`, or a run_with_secret tool: it starts the command with the env var injected and returns the command's output.
+- The user's on-screen OK the first time each name is used, per client.
+- The value is scrubbed from stdout/stderr (the exact value and its base64/URL-encoded forms) before anything reaches the agent.
+- There's no "print the value" path. List results show names only, with when each was added and last used.
+- It replaces "open a terminal and paste your key" steps.
