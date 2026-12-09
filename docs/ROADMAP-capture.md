@@ -224,3 +224,13 @@ Also retest: the Rex sidebar section hide (0.5.1). Note the frame now spans both
 
   Repro: minimise, press hotkeys, restore. Check for a repaint after restore (ViewportCommand::Focus / RequestRepaint on Visible), and that the viewport is un-minimised whenever a hotkey fires.
 - **Idle mode without the big overlay.** Assign the frame to a window and toggle watching without a full overlay while paused. Add a setting, "when paused: hide overlay / thin border only / full overlay", that follows the assigned window. Pairs with the "● N hidden" normal display.
+
+## Webcam and phone inputs (Gabe, 2026-12-09, after the reset)
+
+Let an agent watch the real world, not just the screen: watch you cook and give live feedback, watch a workout and log sets and reps or correct form, and similar.
+
+- **Webcam source:** a camera feed as another input next to the framed screen region, with the same pipeline (change detection, token budget, on-device privacy filtering, frames in memory only). Pick the camera and a frame rate; a visible "camera on" state; never on by default.
+- **Phone app:** a companion app that exposes whatever inputs the phone has (cameras, mic, motion sensors, location if wanted) and streams them to portal over the local network or Tailscale, paired by QR like Rex. Portal keeps owning privacy and the MCP side; the phone is just a source.
+- **Live feedback loop:** pairs with Portal Listen (voice in) and needs a voice or notification channel back (speak or show the agent's reply on the phone), so hands-free use works in a kitchen or gym.
+- **Logging use cases:** exercise goes to the Home Cut Log, cooking notes wherever Gabe wants. Feeds the event-source idea (0b): a cheap watcher decides what matters and wakes the main session only then.
+- **Open questions:** iOS first or cross-platform; how long the phone can stream on battery; whether on-device pose or object detection on the phone cuts tokens enough to make live feedback affordable.
