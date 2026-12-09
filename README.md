@@ -22,7 +22,7 @@ After that, portal updates itself.
 cargo build --release
 scripts/bundle-macos.sh && open target/Portal.app       # macOS; on Windows run target/release/portal.exe
 scripts/dmg-macos.sh                                    # optional: target/Portal.dmg
-claude mcp add --transport http portal http://127.0.0.1:7878/mcp
+claude mcp add portal -- /Applications/Portal.app/Contents/MacOS/portal stdio
 ```
 
 Then ask Claude to "set up portal". The bundled skill walks you through privacy, token and capture settings in the conversation.
@@ -119,7 +119,7 @@ echo "$(your-existing-status) $(/Applications/Portal.app/Contents/MacOS/portal u
 
 portal is a standard MCP server and doesn't care which model is on the other end.
 
-- **HTTP clients:** `http://127.0.0.1:7878/mcp` (Streamable HTTP, JSON responses)
+- **HTTP clients:** `http://127.0.0.1:7878/mcp` (your port may differ; see `portal --help`), with the header `Authorization: Bearer <portal token>` (Streamable HTTP, JSON responses)
 - **stdio-only clients** (many local-model apps): command `portal`, args `["stdio"]`. It bridges to the running portal app.
 - **Text-only models:** ask for `format: "text"`; the agent gets the OCR'd, redacted screen text.
 
@@ -141,7 +141,7 @@ To listen beyond localhost you need a token: `PORTAL_TOKEN=$(openssl rand -hex 1
 ## Security notes
 
 - portal listens on localhost only by default. It rejects requests from web pages (Origin check) and DNS-rebinding attempts (Host check).
-- Any program running as your user can reach `127.0.0.1:7878`. If that matters to you, set `PORTAL_TOKEN`.
+- Each user on the machine gets their own port (7878 for the first, then 7879…) and an access token in their own settings folder that only they can read. Another user's agents can't see your screen. `portal stdio` reads the token for you; HTTP clients send `Authorization: Bearer $(portal token)`.
 - Only you can start capture. An agent can pause it, but can't resume it.
 - portal never logs screen content.
 

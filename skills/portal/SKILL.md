@@ -76,7 +76,7 @@ Walk through these one at a time. Ask before each change, and show the setting y
    - `shots.region_hotkey`, `shots.region_path_hotkey`: same format as the other shortcuts.
    If the user says "look at my last screenshot", call `recent_captures` and read the newest path.
 6. **Capture.** `capture.fps` (default 4) and `capture.keep_seconds` (how far back `recent` can go, default 120). Frames are kept in memory only and never written to disk. Pausing drops them.
-7. **Local or other models.** portal works with any MCP client. HTTP clients connect to `http://127.0.0.1:7878/mcp`. Stdio-only clients run `portal stdio`. Text-only models should use `format: "text"`.
+7. **Local or other models.** portal works with any MCP client. Prefer `portal stdio` (it finds the user's port and token itself). HTTP clients connect to `http://127.0.0.1:7878/mcp` (later users get 7879 and up) with `Authorization: Bearer <output of portal token>`. Text-only models should use `format: "text"`.
 8. **Remote machines.** portal runs on the machine whose screen is shared. To reach it from an SSH session elsewhere, forward the port: `ssh -R 7878:127.0.0.1:7878 <host>`.
 
 Finish by having the user frame something harmless, then call `look` together so they see what you see. Show them a blacked-out secret if they have a test one handy.

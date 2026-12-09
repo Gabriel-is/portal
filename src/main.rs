@@ -37,24 +37,31 @@ struct Args {
 const HELP: &str = "portal — frame part of your screen; AI agents watch it over MCP.
 
 USAGE
-  portal [--port 7878] [--bind 127.0.0.1] [--watch]   run the overlay and MCP server
-  portal stdio [--port 7878]                          bridge stdin/stdout MCP to a running portal
+  portal [--port N] [--bind 127.0.0.1] [--watch]      run the overlay and MCP server
+  portal stdio [--port N]                             bridge stdin/stdout MCP to your running portal
+  portal connect                                      print the command that adds portal to Claude Code
+  portal token                                        print your access token (for HTTP clients)
   portal skill                                        print the agent skill (SKILL.md)
   portal preview <in.png> <out.png>                   show what secret redaction does to a screenshot
   portal config-path                                  print where settings live
 
+Each macOS/Linux user gets their own port (7878 + uid - 501) and a token in their
+own settings folder that only they can read, so one user's agents can't see
+another user's screen. HTTP clients send 'Authorization: Bearer <portal token>'.
+
 ENV
-  PORTAL_PORT, PORTAL_TOKEN (require 'Authorization: Bearer <token>')
+  PORTAL_PORT, PORTAL_TOKEN (override the defaults)
 
 CONNECT
-  Claude Code:  claude mcp add --transport http portal http://127.0.0.1:7878/mcp
+  Claude Code:  run `portal connect` and paste what it prints (uses stdio, no secret in config)
   stdio-only clients (many local-model apps): command `portal`, args [\"stdio\"]";
 
 fn parse_args() -> Args {
     let mut a = Args {
-        port: std::env::var("PORTAL_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7878),
+        port: std::env::var("PORTAL_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or_else(default_port),
         bind: "127.0.0.1".into(),
-        token: std::env::var("PORTAL_TOKEN").ok().filter(|t| !t.is_empty()),
+        // Always require a token: other macOS users on this machine can reach localhost too.
+        token: Some(std::env::var("PORTAL_TOKEN").ok().filter(|t| !t.is_empty()).unwrap_or_else(user_token)),
         watch: false,
     };
     let mut it = std::env::args().skip(1).peekable();
@@ -68,6 +75,15 @@ fn parse_args() -> Args {
                 }
             }
             std::process::exit(stdio::run(port, a.token.as_deref()));
+        }
+        Some("token") => {
+            println!("{}", a.token.unwrap_or_default());
+            std::process::exit(0);
+        }
+        Some("connect") => {
+            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "portal".into());
+            println!("claude mcp add portal -- \"{exe}\" stdio");
+            std::process::exit(0);
         }
         Some("skill") => {
             print!("{}", mcp::SKILL);
@@ -719,12 +735,71 @@ impl eframe::App for App {
 }
 
 /// A tiny localhost GET for `portal usage`; None if portal isn't answering.
+/// 7878 for the first user, 7879 for the next, and so on, so users never share a port.
+fn default_port() -> u16 {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn getuid() -> u32;
+        }
+        let uid = unsafe { getuid() };
+        return 7878u32.saturating_add(uid.saturating_sub(501)).min(65000) as u16;
+    }
+    #[allow(unreachable_code)]
+    7878
+}
+
+/// This user's access token, created on first use in their settings folder (mode 600).
+fn user_token() -> String {
+    let path = config::path().with_file_name("token");
+    if let Ok(t) = std::fs::read_to_string(&path) {
+        let t = t.trim().to_string();
+        if t.len() >= 32 {
+            return t;
+        }
+    }
+    let mut bytes = [0u8; 24];
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            let _ = f.read_exact(&mut bytes);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        use std::hash::{BuildHasher, Hasher};
+        for chunk in bytes.chunks_mut(8) {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+            chunk.copy_from_slice(&h.finish().to_le_bytes()[..chunk.len()]);
+        }
+    }
+    let t: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    if let Ok(mut f) = o.open(&path) {
+        use std::io::Write;
+        let _ = f.write_all(t.as_bytes());
+    }
+    t
+}
+
 fn http_get(port: u16, path: &str) -> Option<String> {
     use std::io::{Read, Write};
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let mut s = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)).ok()?;
     s.set_read_timeout(Some(std::time::Duration::from_millis(800))).ok()?;
-    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").ok()?;
+    let tok = std::env::var("PORTAL_TOKEN").ok().filter(|t| !t.is_empty()).unwrap_or_else(user_token);
+    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {tok}\r\nConnection: close\r\n\r\n").ok()?;
     let mut buf = String::new();
     s.read_to_string(&mut buf).ok()?;
     let (head, body) = buf.split_once("\r\n\r\n")?;

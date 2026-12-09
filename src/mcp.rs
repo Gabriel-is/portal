@@ -83,7 +83,7 @@ fn handle(mut req: tiny_http::Request, shared: &Shared, token: Option<&str>, loc
 
     let path = req.url().split('?').next().unwrap_or("").to_string();
     if path == "/health" {
-        return respond(req, 200, json!({"ok": true, "watching": shared.is_watching()}).to_string());
+        return respond(req, 200, json!({"ok": true}).to_string());
     }
     if path == "/usage" {
         let u = shared.usage.lock().unwrap();

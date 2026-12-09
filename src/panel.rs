@@ -197,8 +197,10 @@ impl Panel {
 
     fn guide(&mut self, ui: &mut Ui, sh: &Arc<Shared>, t: &Theme) {
         let cfg = sh.cfg();
-        let url = format!("http://127.0.0.1:{}/mcp", sh.port);
-        let add = format!("claude mcp add --transport http portal {url}");
+        // stdio keeps the access token out of the client's config: the bridge reads it from
+        // this user's settings folder, so only this user's agents can connect.
+        let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "portal".into());
+        let add = format!("claude mcp add portal -- \"{exe}\" stdio");
         let step = |ui: &mut Ui, n: &str, title: &str, body: &str| {
             card(ui, t, |ui| {
                 ui.horizontal(|ui| {
@@ -228,7 +230,7 @@ impl Panel {
                     ui.ctx().copy_text(add.clone());
                 }
             });
-            ui.label(format!("Any MCP client: {url}   ·   stdio-only apps: portal stdio"));
+            ui.label(format!("HTTP clients: http://127.0.0.1:{}/mcp with header Authorization: Bearer <portal token>", sh.port));
             ui.label(RichText::new("Then ask it to \"set up portal\". It can walk you through every setting.").color(t.text_weak));
         });
     }
