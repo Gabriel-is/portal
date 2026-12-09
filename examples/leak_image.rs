@@ -9,7 +9,21 @@ fn main() {
     let defs = eframe::egui::FontDefinitions::default();
     let bytes = (*defs.font_data["Hack"].font).as_ref().to_vec();
     let font = FontRef::try_from_slice(&bytes).unwrap();
-    let lines = [
+    let sidebar = std::env::var("SIDEBAR").is_ok();
+    let side = [
+        "personal",
+        "mesh - calm-oasis",
+        "scrub main",
+        "",
+        "work mini",
+        "acme-billing-service",
+        "zsh ~",
+        "deploy-tools",
+        "",
+        "",
+        "notes - personal again",
+    ];
+    let lines = if sidebar { side.to_vec() } else { vec![
         "retest (FAKE values)",
         "1  Qm9vZ3lLbW5wUXJzVHV2d3h5ejEyMzQ1Njc4OTBh",
         "2  eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZg",
@@ -18,7 +32,7 @@ fn main() {
         "5  4111 1111 1111 1111 exp 12/29",
         "6  STRIPE_KEY=sk\x5flive_51HxFakeFakeFakeFake0123456789",
         "7  a normal sentence that should stay readable",
-    ];
+    ] };
     for (i, l) in lines.iter().enumerate() {
         imageproc::drawing::draw_text_mut(&mut img, image::Rgba([20, 20, 20, 255]), 60, 120 + i as i32 * (px * 1.5) as i32, PxScale::from(px), &font, l);
     }

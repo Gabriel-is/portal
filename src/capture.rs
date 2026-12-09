@@ -335,7 +335,36 @@ pub fn redact_secrets(img: &mut RgbaImage, cfg: &crate::config::Config, det: &pr
                 w.chars().count() >= 12 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().filter(|c| c.is_alphabetic()).count() >= 4
             })
     };
-    let secret: Vec<bool> = lines.iter().map(|l| det.is_secret(&l.text) || unsure(l)).collect();
+    // Blocked title words hide matching text anywhere in the frame too (a sidebar or tab
+    // strip listing work sessions inside a personal window).
+    let words: Vec<String> = cfg.privacy.blocked_title_words.iter().filter(|w| !w.trim().is_empty()).map(|w| w.to_lowercase()).collect();
+    let blocked_text = |l: &ocr::Line| {
+        let t = l.text.to_lowercase();
+        words.iter().any(|w| t.contains(w.as_str()))
+    };
+    let mut blocked: Vec<bool> = lines.iter().map(|l| blocked_text(l)).collect();
+    // A blocked heading ("work mini") also hides the list under it: lines in the same
+    // column that follow without a big gap. Errs on the side of hiding.
+    for i in 0..lines.len() {
+        if !blocked[i] {
+            continue;
+        }
+        let head = &lines[i];
+        let mut last = head.y + head.h;
+        let mut below: Vec<usize> = (0..lines.len()).filter(|&j| lines[j].y > head.y + head.h * 0.5).collect();
+        below.sort_by(|&a, &b| lines[a].y.total_cmp(&lines[b].y));
+        for j in below {
+            let l = &lines[j];
+            if l.y - last > 2.2 * head.h.max(l.h) {
+                break;
+            }
+            if (l.x - head.x).abs() <= 3.0 * head.h || (l.x > head.x && l.x < head.x + head.w) {
+                blocked[j] = true;
+                last = last.max(l.y + l.h);
+            }
+        }
+    }
+    let secret: Vec<bool> = lines.iter().enumerate().map(|(i, l)| det.is_secret(&l.text) || unsure(l) || blocked[i]).collect();
     // Anything to the right of a secret on the same row is blacked out in the image too,
     // so keep the text output consistent with it.
     let covered: Vec<bool> = lines.iter().enumerate().map(|(i, l)| {
@@ -373,7 +402,7 @@ pub fn redact_secrets(img: &mut RgbaImage, cfg: &crate::config::Config, det: &pr
                 Rgba([0, 0, 0, 255]),
             );
         }
-        out.push(det.scrub(&l.text));
+        out.push(if blocked[i] { "[REDACTED]".into() } else { det.scrub(&l.text) });
     }
     Ok((out, hidden))
 }

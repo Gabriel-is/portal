@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- **Blocked words hide text anywhere, not just window titles.** Any line in the frame containing a blocked title word (like "work mini") is blacked out, along with the list right under it. A work section in a personal window's sidebar stays private.
+
 ## 0.5.0
 
 - **Portal a window.** The Windows button lists your windows. Tick any to let your agent see them even when they're covered, or Frame it to snap the frame around one.
