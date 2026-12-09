@@ -530,37 +530,39 @@ impl eframe::App for App {
 
         // Buttons, right to left.
         let mut x = right;
-        let mut button = |ui: &mut egui::Ui, label: &str, w: f32| {
+        // `gap` leaves empty space to the right of the button.
+        let mut button = |ui: &mut egui::Ui, label: &str, w: f32, gap: f32| {
             x -= w;
-            let r = Rect::from_min_size(Pos2::new(x, bar.min.y + 4.0), Vec2::new(w - 4.0, BAR - 8.0));
+            let r = Rect::from_min_size(Pos2::new(x, bar.min.y + 4.0), Vec2::new(w - 4.0 - gap, BAR - 8.0));
             ui.put(r, egui::Button::new(egui::RichText::new(label).size(14.0)).corner_radius(8.0)).clicked()
         };
-        if button(ui, if watching { "Pause" } else { "Watch" }, 76.0) {
+        if button(ui, if watching { "Pause" } else { "Watch" }, 76.0, 0.0) {
             sh.toggle_requested.store(true, Ordering::Relaxed);
         }
         let nw = sh.targets.lock().unwrap().len();
-        if button(ui, &if nw > 0 { format!("Windows ({nw})") } else { "Windows".into() }, if nw > 0 { 108.0 } else { 86.0 }) {
+        if button(ui, &if nw > 0 { format!("Windows ({nw})") } else { "Windows".into() }, if nw > 0 { 108.0 } else { 86.0 }, 0.0) {
             let open = sh.picker_open.load(Ordering::Relaxed);
             sh.picker_open.store(!open, Ordering::Relaxed);
         }
-        if button(ui, "?", 30.0) {
+        if button(ui, "?", 30.0, 0.0) {
             self.panel.open = if self.panel.open.is_some() { None } else { Some(panel::Tab::Guide) };
         }
-        if button(ui, "Settings", 80.0) {
+        if button(ui, "Settings", 80.0, 0.0) {
             self.panel.open = Some(panel::Tab::Settings);
         }
         let update = sh.update.lock().unwrap().clone();
         if let update::Status::Available { version, .. } = &update {
-            if button(ui, &format!("Update {version}"), 110.0) {
+            if button(ui, &format!("Update {version}"), 110.0, 0.0) {
                 update::install(sh.clone());
             }
         }
         let mut decide = None;
         if pending.is_some() {
-            if button(ui, "Deny", 50.0) {
+            // Wide enough not to wrap, with a gap so Allow isn't hit by mistake.
+            if button(ui, "Deny", 72.0, 0.0) {
                 decide = Some(false);
             }
-            if button(ui, "Allow", 54.0) {
+            if button(ui, "Allow", 78.0 + 18.0, 18.0) {
                 decide = Some(true);
             }
         }

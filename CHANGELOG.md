@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.4
+
+- **Allow and Deny are easier to hit.** Wider buttons that don't wrap, with space between them so you don't click the wrong one.
+
 ## 0.5.3
 
 - **Screenshot copying is reliable on Mac.** Ctrl+Option+Enter now really puts the file path on your clipboard, and Option+Enter puts the image there, written straight to the macOS clipboard.
