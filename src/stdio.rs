@@ -6,32 +6,38 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 pub fn run(port: u16, token: Option<&str>) -> i32 {
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-    for line in stdin.lock().lines() {
+    // Each request runs on its own thread: a long wait (next_input, wait_for_change) must
+    // not hold up a look sent after it. Replies are written whole, one per line.
+    let out = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
+    let token = token.map(str::to_string);
+    let mut workers = Vec::new();
+    for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
-        let line = line.trim();
+        let line = line.trim().to_string();
         if line.is_empty() {
             continue;
         }
-        match post(port, token, line) {
-            Ok(Some(body)) => {
-                let _ = writeln!(stdout, "{body}");
-                let _ = stdout.flush();
-            }
-            Ok(None) => {}
-            Err(e) => {
+        let (out, token) = (out.clone(), token.clone());
+        workers.push(std::thread::spawn(move || {
+            let reply = match post(port, token.as_deref(), &line) {
+                Ok(body) => body,
                 // Answer requests with an error so the client doesn't hang.
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                    if let Some(id) = v.get("id") {
-                        let err = serde_json::json!({"jsonrpc": "2.0", "id": id,
-                            "error": {"code": -32000, "message": format!("portal isn't reachable on port {port}: {e}. Start the portal app first.")}});
-                        let _ = writeln!(stdout, "{err}");
-                        let _ = stdout.flush();
-                    }
-                }
+                Err(e) => serde_json::from_str::<serde_json::Value>(&line).ok().and_then(|v| v.get("id").cloned()).map(|id| {
+                    serde_json::json!({"jsonrpc": "2.0", "id": id,
+                        "error": {"code": -32000, "message": format!("portal isn't reachable on port {port}: {e}. Start the portal app first.")}})
+                    .to_string()
+                }),
+            };
+            if let Some(r) = reply {
+                let mut o = out.lock().unwrap();
+                let _ = writeln!(o, "{r}");
+                let _ = o.flush();
             }
-        }
+        }));
+        workers.retain(|w| !w.is_finished());
+    }
+    for w in workers {
+        let _ = w.join();
     }
     0
 }
