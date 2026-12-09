@@ -14,7 +14,7 @@
 
 ## 0.5.1
 
-- **Blocked words hide text anywhere, not just window titles.** Any line in the frame containing a blocked title word (like "work mini") is blacked out, along with the list right under it. A work section in a personal window's sidebar stays private.
+- **Blocked words hide text anywhere, not just window titles.** Any line in the frame containing a blocked title word (like a work account's name) is blacked out, along with the list right under it. A work section in a personal window's sidebar stays private.
 
 ## 0.5.0
 

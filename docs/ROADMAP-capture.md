@@ -208,3 +208,9 @@ Portal already spots secrets on screen. Let the user capture one into the macOS 
 - **Cheap pre-reader:** a headless `claude -p --model haiku` (or a small Sonnet session) consumes the events, reads low-detail or text frames, and decides what matters.
 - **Only the need-to-know** goes to the main session (a cross-session message or the bus), so the expensive session wakes only when it should.
 - **Later:** A/B-test the pre-reader model and thresholds.
+
+## Round 4 results (2026-12-09, all on 0.5.0)
+
+Passed: 1 covered window watched directly, 2 Frame it, 3 fake secrets hidden, 4 card absent from captures, 5 card drag, 6 no half digits, 9 TextEdit stand-in block plus Allow/Deny both ways, 10 Rex work tab blacked out.
+Failed, with fixes in 0.5.2–0.5.4 (retest after the reset): 7 unredacted shots listed in recent_captures (0.5.2); 8 Ctrl+Option+Enter copied no path (0.5.3), plus an unexplained "resize" when the overlay dimmed (get details).
+Also retest: the Rex sidebar section hide (0.5.1). Note the frame now spans both monitors (3426 pt).
