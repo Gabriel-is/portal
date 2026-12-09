@@ -890,7 +890,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
             let dir = cfg.shots.dir();
             let mut list: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(&dir)
                 .map(|rd| rd.flatten()
-                    .filter(|e| { let n = e.file_name().to_string_lossy().into_owned(); n.starts_with("portal_") && (n.ends_with(".png") || n.ends_with(".jpg")) })
+                    .filter(|e| { let n = e.file_name().to_string_lossy().into_owned(); n.starts_with("portal_") && !n.contains("_unredacted") && (n.ends_with(".png") || n.ends_with(".jpg")) })
                     .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
                     .collect())
                 .unwrap_or_default();

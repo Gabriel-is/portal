@@ -199,9 +199,21 @@ pub fn save(img: &RgbaImage, cfg: &Config) -> Result<PathBuf, String> {
     save_as(img, cfg, "")
 }
 
+/// Where deliberate unredacted screenshots go: a private subfolder (mode 700) that
+/// portal never lists to agents and empties after a day.
+pub fn private_dir(cfg: &Config) -> PathBuf {
+    cfg.shots.dir().join("private")
+}
+
 pub fn save_as(img: &RgbaImage, cfg: &Config, suffix: &str) -> Result<PathBuf, String> {
-    let dir = cfg.shots.dir();
+    let private = suffix == "_unredacted";
+    let dir = if private { private_dir(cfg) } else { cfg.shots.dir() };
     std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
     let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
     let ext = if cfg.shots.format == "jpg" { "jpg" } else { "png" };
     let mut path = dir.join(format!("portal_{stamp}{suffix}.{ext}"));

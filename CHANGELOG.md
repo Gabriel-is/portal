@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2
+
+- **Unredacted screenshots stay private.** Shift-screenshots now go to a private folder (screenshots/private, only your user can open it), are never listed to agents, and are deleted after a day. Before, an agent asking for recent screenshots could see one listed.
+
 ## 0.5.1
 
 - **Blocked words hide text anywhere, not just window titles.** Any line in the frame containing a blocked title word (like "work mini") is blacked out, along with the list right under it. A work section in a personal window's sidebar stays private.
