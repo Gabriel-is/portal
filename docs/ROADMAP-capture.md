@@ -235,3 +235,9 @@ Let an agent watch the real world, not just the screen: watch you cook and give 
 - **Logging use cases:** exercise goes to the Home Cut Log, cooking notes wherever Gabe wants. Feeds the event-source idea (0b): a cheap watcher decides what matters and wakes the main session only then.
 - **Open questions:** iOS first or cross-platform; how long the phone can stream on battery; whether on-device pose or object detection on the phone cuts tokens enough to make live feedback affordable.
 - **Bigger idea it unlocks (Gabe, 2026-12-09):** an AR app that stages dynamic scenes on real locations around you, like a battle unfolding in your actual city. Gabe has wanted this for years; the phone input layer plus an agent that understands the scene is the missing piece. Deep dive after the reset; it may become its own project built on this input layer.
+
+## Rex pane support (Gabe, 2026-12-09)
+
+Support portal with a Rex pane. Confirm what Gabe means before building; likely shapes:
+- **Watch a Rex pane as a source:** pick a Rex block (like "Portal a window") and read its terminal text through the rex CLI instead of pixels. That's far cheaper in tokens, and redaction runs on text. Works even when the pane is hidden or on another machine via `rex -S HOST`.
+- **Portal inside Rex:** show portal's status, messages and controls in a Rex pane, for use over SSH or without the overlay (pairs with the paused-overlay idle mode).
