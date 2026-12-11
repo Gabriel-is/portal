@@ -11,6 +11,40 @@ pub struct Line {
     pub h: f32,
     /// The engine's confidence, 0–1 (1 where the engine doesn't say).
     pub conf: f32,
+    /// Horizontal extent of each whitespace-separated word, where the engine reports it.
+    /// Empty means only the line box is known.
+    pub words: Vec<Word>,
+}
+
+/// A word in a line: char range in `Line::text` and its left/right edge in image pixels.
+#[derive(Clone, Debug)]
+pub struct Word {
+    pub start: usize,
+    pub end: usize,
+    pub x0: f32,
+    pub x1: f32,
+}
+
+/// Char ranges of the whitespace-separated words in `text`, with their UTF-16 offsets.
+pub fn word_ranges(text: &str) -> Vec<(usize, usize, usize, usize)> {
+    let mut out = vec![];
+    let (mut ci, mut ui) = (0usize, 0usize);
+    let mut cur: Option<(usize, usize)> = None;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            if let Some((cs, us)) = cur.take() {
+                out.push((cs, ci, us, ui - us));
+            }
+        } else if cur.is_none() {
+            cur = Some((ci, ui));
+        }
+        ci += 1;
+        ui += c.len_utf16();
+    }
+    if let Some((cs, us)) = cur {
+        out.push((cs, ci, us, ui - us));
+    }
+    out
 }
 
 /// Recognise text in an RGBA image. `Err` means OCR is unavailable or failed.
@@ -39,6 +73,10 @@ pub fn recognize(img: &image::RgbaImage, accurate: bool) -> Result<Vec<Line>, St
             for mut l in imp::recognize(&tile, accurate)? {
                 l.x += x as f32;
                 l.y += y as f32;
+                for wd in &mut l.words {
+                    wd.x0 += x as f32;
+                    wd.x1 += x as f32;
+                }
                 out.push(l);
             }
         }
@@ -133,7 +171,20 @@ mod imp {
                     let conf = best.confidence();
                     // Vision boxes are normalised with a bottom-left origin.
                     let b = obs.boundingBox();
+                    let mut words = vec![];
+                    for (cs, ce, us, ul) in super::word_ranges(&text) {
+                        let range = objc2_foundation::NSRange::new(us, ul);
+                        if let Ok(r) = best.boundingBoxForRange_error(range) {
+                            let wb = r.boundingBox();
+                            words.push(super::Word { start: cs, end: ce, x0: (wb.origin.x * w as f64) as f32, x1: ((wb.origin.x + wb.size.width) * w as f64) as f32 });
+                        } else {
+                            // Missing a word box: fall back to the whole line.
+                            words.clear();
+                            break;
+                        }
+                    }
                     out.push(Line {
+                        words,
                         text,
                         x: (b.origin.x * w as f64) as f32,
                         y: ((1.0 - b.origin.y - b.size.height) * h as f64) as f32,
@@ -191,15 +242,24 @@ mod imp {
         for line in result.Lines().map_err(e)? {
             let text = line.Text().map_err(e)?.to_string();
             let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, 0f32, 0f32);
-            for word in line.Words().map_err(e)? {
+            let ranges = super::word_ranges(&text);
+            let mut words = vec![];
+            for (i, word) in line.Words().map_err(e)?.into_iter().enumerate() {
                 let r = word.BoundingRect().map_err(e)?;
+                if let Some(&(cs, ce, _, _)) = ranges.get(i) {
+                    words.push(super::Word { start: cs, end: ce, x0: r.X / k, x1: (r.X + r.Width) / k });
+                }
                 x0 = x0.min(r.X);
                 y0 = y0.min(r.Y);
                 x1 = x1.max(r.X + r.Width);
                 y1 = y1.max(r.Y + r.Height);
             }
             if x1 > x0 {
-                out.push(Line { text, x: x0 / k, y: y0 / k, w: (x1 - x0) / k, h: (y1 - y0) / k, conf: 1.0 });
+                // Word boxes only count when they line up one-to-one with the text's words.
+                if words.len() != ranges.len() {
+                    words.clear();
+                }
+                out.push(Line { text, x: x0 / k, y: y0 / k, w: (x1 - x0) / k, h: (y1 - y0) / k, conf: 1.0, words });
             }
         }
         Ok(out)

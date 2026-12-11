@@ -40,7 +40,8 @@ After `context` tells you what's in view, switch to a richer source when you hav
 
 - **Browser**: use a browser tool or fetch the page if you can see the URL or title. Read the DOM or console instead of squinting at screenshots.
 - **Code editor or IDE**: open the file named in the title in the repo. Use `look` to see what the user is pointing at, then read the source.
-- **Terminal**: ask for the command and output, or read the log file. `format: "text"` gets the visible text cheaply.
+- **One app all day**: suggest Windows → Frame it on that app. The frame then follows the window as it moves and resizes (until the user drags the frame by hand), and `frame.when_paused: "border"` keeps it out of the way while paused.
+- **Terminal**: if the user has Rex, ask them to tick the pane under Windows → Rex panes. portal then reads that pane's text directly (no image, a fraction of the tokens, works while it's covered), and `look` returns it as a "Rex pane" source. Otherwise ask for the command and output, or use `format: "text"`.
 - **An app with its own MCP server, CLI or API** (Slack, Linear, Figma, a database GUI): use that for the data and portal for "what is the user looking at right now".
 - **Native app UI bugs**: `recent` while the user reproduces it, then describe the exact steps and which frame shows the problem.
 
@@ -63,10 +64,12 @@ Walk through these one at a time. Ask before each change, and show the setting y
    - `capture.max_edge` and `capture.grayscale`: smaller, cheaper frames.
    - `format: "text"` for reading-heavy work.
 4. **Look and shortcuts.** Everything the user can set in portal's Settings, you can set with `set_config`:
-   - `hotkeys.toggle_watch` / `hotkeys.toggle_visible`: strings like `"Ctrl+Alt+Cmd+P"`. Modifiers are Ctrl, Alt, Shift and Cmd (Super on Windows), plus one key. Empty disables the shortcut.
+   - `hotkeys.toggle_watch` / `hotkeys.toggle_visible` / `hotkeys.toggle_hidden_view`: strings like `"Ctrl+Alt+Cmd+P"`. Modifiers are Ctrl, Alt, Shift and Cmd (Super on Windows), plus one key. Empty disables the shortcut.
    - `frame.watch_color`, `frame.paused_color`, `frame.agent_color`: `"#RRGGBB"`.
    - `frame.border_width` (2–12), `frame.intensity` (0.6–1.0), `frame.effect` (`none`, `glow` or `pulse`), `frame.glass`.
+   - `frame.when_paused`: `full` (default), `border` (a thin line) or `hidden`. In `border` and `hidden`, a paused frame lets clicks through and shows its title bar only when the pointer reaches it. Good for leaving portal framed around an app all day.
    - `ui.theme` (`dark` or `light`), `ui.check_updates`, `ui.token_meter` (the token count in the title bar).
+   - `ui.hidden_view`: `count` (default: a small "● 3 hidden" by the watch light) or `outline` (testing mode: each hidden area outlined and labelled with the rule that hid it: `pattern`, `entropy`, `mixed-token`, `card`, `low-confidence`, `title-word`, `blocked-app`). Frame descriptions you get list the same rules.
    - For a status line, `portal usage` prints e.g. `● portal 12.4k tok` and nothing when portal isn't running; `--json` for full numbers. Offer to add it to the user's status line command, but ask before editing their settings.
    The watching indicator has floors (width ≥ 2, intensity ≥ 0.6) so it can't be hidden. Don't try to work around them.
 5. **Screenshots** (the user's own quick captures, like ShareX). Alt+Enter freezes the screen under the mouse; the user drags a box, and portal saves it and copies the image. Ctrl+Alt+Enter does the same but copies just the file path. Settings:

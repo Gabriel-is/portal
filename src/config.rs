@@ -77,6 +77,10 @@ pub struct FrameStyle {
     pub effect: String,
     /// Smoked-glass background while paused.
     pub glass: bool,
+    /// How the frame looks while paused: "full" (title bar and tint), "border" (a thin line;
+    /// the title bar shows when the pointer is over it) or "hidden" (nothing until the pointer
+    /// reaches the title bar). Clicks pass through a paused frame's inside unless "full".
+    pub when_paused: String,
 }
 
 impl Default for FrameStyle {
@@ -89,6 +93,7 @@ impl Default for FrameStyle {
             intensity: 1.0,
             effect: "glow".into(),
             glass: true,
+            when_paused: "full".into(),
         }
     }
 }
@@ -111,14 +116,16 @@ pub struct Hotkeys {
     pub toggle_watch: String,
     /// Hide or show the frame (hiding also pauses capture).
     pub toggle_visible: String,
+    /// Switch between outlining hidden areas (testing) and a small count (normal).
+    pub toggle_hidden_view: String,
 }
 
 impl Default for Hotkeys {
     fn default() -> Self {
         if cfg!(target_os = "macos") {
-            Self { toggle_watch: "Ctrl+Alt+Cmd+P".into(), toggle_visible: "Ctrl+Alt+Cmd+H".into() }
+            Self { toggle_watch: "Ctrl+Alt+Cmd+P".into(), toggle_visible: "Ctrl+Alt+Cmd+H".into(), toggle_hidden_view: "Ctrl+Alt+Cmd+O".into() }
         } else {
-            Self { toggle_watch: "Ctrl+Alt+Shift+P".into(), toggle_visible: "Ctrl+Alt+Shift+H".into() }
+            Self { toggle_watch: "Ctrl+Alt+Shift+P".into(), toggle_visible: "Ctrl+Alt+Shift+H".into(), toggle_hidden_view: "Ctrl+Alt+Shift+O".into() }
         }
     }
 }
@@ -136,11 +143,14 @@ pub struct Ui {
     pub onboarded: bool,
     /// Show the token meter in the title bar.
     pub token_meter: bool,
+    /// How hidden areas show while watching: "count" (a small "● 3 hidden" in the title bar)
+    /// or "outline" (testing mode: an outline on each area with the rule that hid it).
+    pub hidden_view: String,
 }
 
 impl Default for Ui {
     fn default() -> Self {
-        Self { theme: "dark".into(), check_updates: true, seen_version: String::new(), onboarded: false, token_meter: true }
+        Self { theme: "dark".into(), check_updates: true, seen_version: String::new(), onboarded: false, token_meter: true, hidden_view: "count".into() }
     }
 }
 
@@ -270,6 +280,13 @@ impl Config {
         f.intensity = f.intensity.clamp(0.6, 1.0);
         if !["none", "glow", "pulse"].contains(&f.effect.as_str()) {
             f.effect = d.effect;
+        }
+        if !["count", "outline"].contains(&self.ui.hidden_view.as_str()) {
+            self.ui.hidden_view = "count".into();
+        }
+        let f = &mut self.frame;
+        if !["full", "border", "hidden"].contains(&f.when_paused.as_str()) {
+            f.when_paused = d.when_paused;
         }
         for (c, def) in [(&mut f.watch_color, d.watch_color), (&mut f.paused_color, d.paused_color), (&mut f.agent_color, d.agent_color)] {
             if parse_hex(c).is_none() {

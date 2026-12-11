@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 enum Action {
     ToggleWatch,
     ToggleVisible,
+    ToggleHiddenView,
     Region,
     RegionPath,
     CancelSnip,
@@ -41,6 +42,11 @@ impl Hotkeys {
             match m.lock().unwrap().get(&ev.id).copied() {
                 Some(Action::ToggleWatch) => s.toggle_requested.store(true, Ordering::Relaxed),
                 Some(Action::ToggleVisible) => s.visible_toggle_requested.store(true, Ordering::Relaxed),
+                Some(Action::ToggleHiddenView) => {
+                    let mut c = s.cfg();
+                    c.ui.hidden_view = if c.ui.hidden_view == "outline" { "count".into() } else { "outline".into() };
+                    s.apply_config(c);
+                }
                 Some(Action::Region) => *s.snip_requested.lock().unwrap() = Some(false),
                 Some(Action::RegionPath) => *s.snip_requested.lock().unwrap() = Some(true),
                 Some(Action::CancelSnip) => s.snip_cancel.store(true, Ordering::Relaxed),
@@ -86,6 +92,7 @@ impl Hotkeys {
         for (spec, action, name) in [
             (&want.toggle_watch, Action::ToggleWatch, "Watch / pause"),
             (&want.toggle_visible, Action::ToggleVisible, "Show / hide"),
+            (&want.toggle_hidden_view, Action::ToggleHiddenView, "Outline hidden areas"),
             (&shots.region_hotkey, Action::Region, "Region screenshot"),
             (&shots.region_path_hotkey, Action::RegionPath, "Region screenshot, copy path"),
         ] {

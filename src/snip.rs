@@ -44,6 +44,11 @@ impl Snip {
         Ok(Self { img, tex: None, origin, size, scale, copy_path, start: None, focused: false, opened: std::time::Instant::now(), raw: false })
     }
 
+    /// No selection started within a minute: give up, even if the selector never got drawn.
+    pub fn expired(&self) -> bool {
+        self.start.is_none() && self.opened.elapsed() > std::time::Duration::from_secs(60)
+    }
+
     /// Show the selector; returns when the user finishes or cancels.
     pub fn show(&mut self, ctx: &egui::Context, accent: Color32) -> Option<Outcome> {
         let mut out = None;
@@ -146,8 +151,9 @@ impl Snip {
             let wins = privacy::windows(&cfg.privacy, unit);
             let m = privacy::Mapping { rx: sel.min.x, ry: sel.min.y, sx: self.scale, sy: self.scale, iw: w, ih: h };
             hidden += privacy::mask_blocked(&mut img, &wins, &m);
-            match capture::redact_secrets(&mut img, &cfg, &shared.detector.read().unwrap()) {
-                Ok((_, n)) => hidden += n,
+            let cols: Vec<_> = wins.iter().filter_map(|w| m.rect(w)).collect();
+            match capture::redact_secrets(&mut img, &cfg, &shared.detector.read().unwrap(), &cols) {
+                Ok(r) => hidden += r.lines,
                 Err(e) if cfg.privacy.fail_closed => return Err(format!("not saved: {e} (redaction is on)")),
                 Err(_) => {}
             }

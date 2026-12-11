@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0
+
+- **No more frozen portal after minimising.** A shortcut pressed while portal is minimised now brings it back first, so watching or a screenshot never starts out of sight. Restoring redraws right away.
+- **Paused portal can stay out of the way.** Settings → While paused: full frame, thin border, or hidden. With thin border or hidden, clicks pass through the paused frame and its title bar appears when your pointer reaches it.
+- **Frame it follows the window.** After Frame it, the frame moves and resizes with that window until you drag the frame yourself.
+- **Tighter hides.** When OCR is sure, only the secret itself is blacked out, not the whole line. A bar stops at its own window's edge or the next text column, so it no longer runs over the app next door.
+- **See why something was hidden.** Testing mode outlines each hidden area with the rule that hid it (pattern, entropy, mixed-token, card, low-confidence, title-word, blocked-app). Normal mode just shows "● 3 hidden" by the watch light. Switch with Ctrl+Option+Cmd+O or by clicking the count. Your agent is told the same rules.
+- **Watch a Rex pane.** Windows → Rex panes: tick a terminal pane and your agent reads its text instead of a picture. A fraction of the tokens, secrets scrubbed from the text, and it works while the pane is covered.
+
 ## 0.5.5
 
 - **Copy button is back in reach.** In How it works, the Connect an agent command no longer runs off the right edge: Copy sits next to the label and the command wraps underneath.

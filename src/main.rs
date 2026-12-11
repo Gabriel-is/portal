@@ -7,6 +7,7 @@ mod mcp;
 mod ocr;
 mod panel;
 mod privacy;
+mod rex;
 mod snip;
 mod cards;
 mod picker;
@@ -97,10 +98,11 @@ fn parse_args() -> Args {
             };
             let cfg = config::Config::load();
             let mut img = image::open(&input).unwrap_or_else(|e| panic!("{input}: {e}")).to_rgba8();
-            match capture::redact_secrets(&mut img, &cfg, &privacy::Detector::new(&cfg.privacy)) {
-                Ok((text, n)) => {
+            match capture::redact_secrets(&mut img, &cfg, &privacy::Detector::new(&cfg.privacy), &[]) {
+                Ok(r) => {
                     img.save(&output).expect("write output");
-                    println!("{n} line(s) hidden; wrote {output}\n--- text an agent would get ---\n{}", text.join("\n"));
+                    let rules: Vec<String> = r.areas.iter().map(|a| format!("[{}] {}x{} at {},{}", a.rule, a.x1 - a.x0, a.y1 - a.y0, a.x0, a.y0)).collect();
+                    println!("{} line(s) hidden; wrote {output}\n--- hidden areas ---\n{}\n--- text an agent would get ---\n{}", r.lines, rules.join("\n"), r.text.join("\n"));
                     std::process::exit(0);
                 }
                 Err(e) => {
@@ -223,7 +225,7 @@ fn main() -> eframe::Result {
                 shared.watching.store(false, Ordering::Relaxed);
             }
             let hotkeys = hotkeys::Hotkeys::new(&shared);
-            Ok(Box::new(App { shared, hotkeys, passthrough: None, panel, theme: None, hidden: false, glass: None, snip: None }))
+            Ok(Box::new(App { shared, hotkeys, passthrough: None, panel, theme: None, hidden: false, glass: None, snip: None, selftest: (std::env::var("PORTAL_SELFTEST").as_deref() == Ok("minimize")).then(|| (std::time::Instant::now(), 0)), ui_frames: 0, was_minimized: false }))
         }),
     )
 }
@@ -239,6 +241,11 @@ struct App {
     /// Whether the glass backdrop is currently applied.
     glass: Option<bool>,
     snip: Option<snip::Snip>,
+    /// Dev aid: PORTAL_SELFTEST=minimize replays the minimise → hotkey → restore path and logs.
+    selftest: Option<(std::time::Instant, u32)>,
+    ui_frames: u64,
+    /// Whether the window was minimised last frame, to catch the restore.
+    was_minimized: bool,
 }
 
 impl App {
@@ -285,8 +292,49 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let sh = self.shared.clone();
         let cfg = sh.cfg();
+        if let Some((t0, mut step)) = self.selftest {
+            let s = t0.elapsed().as_secs_f32();
+            let min = ctx.input(|i| i.viewport().minimized);
+            let next = match step {
+                0 if s > 1.0 => { eprintln!("selftest: minimise (frames so far {})", self.ui_frames); sh.watching.store(false, Ordering::Relaxed); ctx.send_viewport_cmd(ViewportCommand::Minimized(true)); true }
+                1 if s > 2.5 => { eprintln!("selftest: hotkey while minimised (minimized={min:?})"); sh.toggle_requested.store(true, Ordering::Relaxed); if std::env::var("PORTAL_SELFTEST_SNIP").is_ok() { *sh.snip_requested.lock().unwrap() = Some(false); } true }
+                2 if s > 4.0 => { eprintln!("selftest: 1.5s after the hotkey: minimized={min:?}, watching={}", sh.is_watching()); true }
+                3 if s > 4.5 => { self.ui_frames = 0; true }
+                4 if s > 7.0 => { eprintln!("selftest: after restore: minimized={min:?} watching={} passthrough={:?} snip_open={} ui frames in 2.5s={}", sh.is_watching(), self.passthrough, self.snip.is_some(), self.ui_frames); std::process::exit(0) }
+                _ => false,
+            };
+            if next { step += 1; }
+            self.selftest = Some((t0, step));
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
         if let Some(h) = self.hotkeys.as_mut() {
             h.sync(&cfg.hotkeys, &cfg.shots);
+        }
+        // Minimised: a shortcut brings portal back first, so its result is on screen. Before,
+        // a shortcut pressed while minimised could start watching or a snip out of sight, and
+        // portal looked frozen after the restore.
+        let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
+        let wants_window = sh.toggle_requested.load(Ordering::Relaxed)
+            || sh.visible_toggle_requested.load(Ordering::Relaxed)
+            || sh.snip_requested.lock().unwrap().is_some();
+        if minimized && wants_window {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            if sh.visible_toggle_requested.swap(false, Ordering::Relaxed) {
+                // Show/hide on a minimised portal means show.
+                self.hidden = false;
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            }
+        }
+        if self.was_minimized && !minimized {
+            // Restored: resend the click-through state and redraw right away.
+            self.passthrough = None;
+            ctx.request_repaint();
+        }
+        self.was_minimized = minimized;
+        if self.snip.as_ref().is_some_and(|s| s.expired()) || (minimized && !wants_window && self.snip.is_some()) {
+            // Never leave a frozen screen (or its Esc grab) up out of sight.
+            self.snip = None;
         }
         if self.theme.as_deref() != Some(cfg.ui.theme.as_str()) {
             theme::apply(ctx, &theme::get(&cfg.ui.theme));
@@ -333,6 +381,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.ui_frames += 1;
         exclude_from_capture();
         let sh = self.shared.clone();
         let cfg = sh.cfg();
@@ -351,14 +400,25 @@ impl eframe::App for App {
         let watching = sh.is_watching();
         let pending = sh.pending.lock().unwrap().as_ref().filter(|p| p.decision.is_none()).map(|p| p.summary.clone());
 
+        // Paused in "border" or "hidden" style: the frame stays out of the way, clicks pass
+        // through, and the title bar appears only while the pointer is on it.
+        let quiet = !watching
+            && fs.when_paused != "full"
+            && self.panel.open.is_none()
+            && pending.is_none()
+            && self.snip.is_none()
+            && !sh.picker_open.load(Ordering::Relaxed);
+        let reveal = sh.over_chrome.load(Ordering::Relaxed);
+        picker::follow(&ctx, &sh);
+
         // While watching, clicks pass through the inside; the bar and edges stay clickable.
-        let pass = watching && !sh.over_chrome.load(Ordering::Relaxed);
+        let pass = (watching || quiet) && !sh.over_chrome.load(Ordering::Relaxed);
         if self.passthrough != Some(pass) {
             ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(pass));
             self.passthrough = Some(pass);
         }
 
-        let want_glass = !watching && fs.glass;
+        let want_glass = !watching && fs.glass && !quiet;
         let _ = (frame, &mut self.glass);
 
         let full = ui.max_rect();
@@ -380,6 +440,17 @@ impl eframe::App for App {
         }
 
         let painter = ui.painter().clone();
+        if quiet && !reveal {
+            let ring = cap.expand(border / 2.0 + 1.0);
+            if fs.when_paused == "border" {
+                painter.rect_stroke(ring, 10.0, Stroke::new(1.5, t.paused.gamma_multiply(0.8)), StrokeKind::Middle);
+            }
+            if let Some(h) = self.hotkeys.as_mut() {
+                h.hold_escape(false);
+            }
+            cards::show(&ctx, &sh, &t);
+            return;
+        }
         let seen = sh.last_seen.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_millis(700));
         let pulse = if watching && fs.effect == "pulse" {
             let s = (ctx.input(|i| i.time) * std::f64::consts::TAU / 2.4).sin() as f32;
@@ -399,6 +470,8 @@ impl eframe::App for App {
         let drag_area = if watching { Rect::from_min_max(full.min, Pos2::new(full.max.x, full.min.y + BAR)) } else { full };
         let drag = ui.interact(drag_area, ui.scope_id().with("move"), Sense::click_and_drag());
         if drag.drag_started() {
+            // Moving the frame by hand stops it following a framed window.
+            *sh.framed.lock().unwrap() = None;
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
 
@@ -408,7 +481,7 @@ impl eframe::App for App {
             let hl = if t.dark { Color32::from_white_alpha(22) } else { Color32::from_white_alpha(90) };
             painter.rect_stroke(full.shrink(1.5), 14.0, Stroke::new(1.0, hl), StrokeKind::Inside);
         }
-        if !watching && self.panel.open.is_none() {
+        if !watching && !quiet && self.panel.open.is_none() {
             if !want_glass {
                 painter.rect_filled(cap, 12.0, t.paused.gamma_multiply(0.12));
             }
@@ -526,7 +599,24 @@ impl eframe::App for App {
             _ => {}
         }
         painter.circle_filled(Pos2::new(text_x + 4.0, bar.center().y), 4.5, if watching { t.watch } else { t.text_weak });
-        let text_x = text_x + 16.0;
+        let mut text_x = text_x + 16.0;
+        // Normal mode: hidden areas are just a count by the watch light ("● 3 hidden").
+        let n_hidden = sh.hidden.lock().unwrap().len();
+        if watching && n_hidden > 0 && cfg.ui.hidden_view != "outline" && last_error_none(&sh) {
+            let ink = Color32::from_rgb(0xFF, 0xB0, 0x20);
+            let g = painter.layout_no_wrap(format!("{n_hidden} hidden"), FontId::proportional(12.5), t.text);
+            let chip = Rect::from_min_size(Pos2::new(text_x, bar.center().y - 10.0), Vec2::new(g.size().x + 22.0, 20.0));
+            painter.rect_filled(chip, 10.0, t.track);
+            painter.circle_filled(Pos2::new(chip.min.x + 9.0, chip.center().y), 3.5, ink);
+            painter.galley(Pos2::new(chip.min.x + 16.0, chip.center().y - g.size().y / 2.0), g, t.text);
+            let tip = format!("{n_hidden} area{} of this frame hidden from Claude. {} outlines them.", if n_hidden == 1 { "" } else { "s" }, if cfg.hotkeys.toggle_hidden_view.is_empty() { "Settings → Outline hidden areas".to_string() } else { cfg.hotkeys.toggle_hidden_view.clone() });
+            if ui.interact(chip, ui.scope_id().with("hidden-chip"), Sense::click()).on_hover_text(tip).clicked() {
+                let mut c = sh.cfg();
+                c.ui.hidden_view = "outline".into();
+                sh.apply_config(c);
+            }
+            text_x = chip.max.x + 8.0;
+        }
 
         // Buttons, right to left.
         let mut x = right;
@@ -539,7 +629,7 @@ impl eframe::App for App {
         if button(ui, if watching { "Pause" } else { "Watch" }, 76.0, 0.0) {
             sh.toggle_requested.store(true, Ordering::Relaxed);
         }
-        let nw = sh.targets.lock().unwrap().len();
+        let nw = sh.targets.lock().unwrap().len() + sh.rex_panes.lock().unwrap().len();
         if button(ui, &if nw > 0 { format!("Windows ({nw})") } else { "Windows".into() }, if nw > 0 { 108.0 } else { 86.0 }, 0.0) {
             let open = sh.picker_open.load(Ordering::Relaxed);
             sh.picker_open.store(!open, Ordering::Relaxed);
@@ -589,12 +679,16 @@ impl eframe::App for App {
             (e.clone(), t.watch)
         } else if watching {
             let n = sh.hidden.lock().unwrap().len();
-            let nw = sh.targets.lock().unwrap().len();
+            let nw = sh.targets.lock().unwrap().len() + sh.rex_panes.lock().unwrap().len();
             let mut base = if cfg.ui.token_meter { "watching".to_string() } else { format!("watching · ~{} tokens sent", human(tokens)) };
             if nw > 0 {
-                base += &format!(" · +{nw} window{}", if nw == 1 { "" } else { "s" });
+                base += &format!(" · +{nw} source{}", if nw == 1 { "" } else { "s" });
             }
-            if n > 0 { (format!("{base} · {n} area{} hidden from Claude", if n == 1 { "" } else { "s" }), t.text) } else { (base, t.text_weak) }
+            if n > 0 && cfg.ui.hidden_view == "outline" {
+                (format!("{base} · {n} area{} hidden from Claude", if n == 1 { "" } else { "s" }), t.text)
+            } else {
+                (base, t.text_weak)
+            }
         } else {
             ("portal · paused".to_string(), t.text_weak)
         };
@@ -659,6 +753,7 @@ impl eframe::App for App {
         if let Some(d) = hover.and_then(|p| edge_at(p, full)) {
             ctx.set_cursor_icon(cursor_for(d));
             if ctx.input(|i| i.pointer.primary_pressed()) {
+                *sh.framed.lock().unwrap() = None;
                 ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
             }
         }
@@ -673,9 +768,10 @@ impl eframe::App for App {
                 painter.rect_filled(r, 10.0, Color32::from_black_alpha(200));
                 painter.galley(r.min + Vec2::splat(12.0), g, Color32::WHITE);
             } else {
-                let areas = sh.hidden.lock().unwrap().clone();
+                let areas = if cfg.ui.hidden_view == "outline" { sh.hidden.lock().unwrap().clone() } else { vec![] };
                 let ink = Color32::from_rgb(0xFF, 0xB0, 0x20);
-                for (i, a) in areas.iter().enumerate() {
+                for (a, rule) in areas.iter() {
+                    let a = *a;
                     let r = Rect::from_min_size(
                         Pos2::new(cap.min.x + a[0] * cap.width(), cap.min.y + a[1] * cap.height()),
                         Vec2::new(a[2] * cap.width(), a[3] * cap.height()),
@@ -696,8 +792,9 @@ impl eframe::App for App {
                         );
                         d += step;
                     }
-                    if i == 0 {
-                        let g = painter.layout_no_wrap("hidden from Claude".into(), FontId::proportional(11.5), Color32::BLACK);
+                    // Each area says which rule hid it, so false alarms are easy to report.
+                    if r.height() >= 12.0 && r.width() >= 40.0 {
+                        let g = painter.layout_no_wrap(format!("hidden · {rule}"), FontId::proportional(11.5), Color32::BLACK);
                         let at = Pos2::new(r.max.x - g.size().x - 6.0, r.min.y + 2.0).max(Pos2::new(r.min.x + 2.0, cap.min.y));
                         painter.rect_filled(Rect::from_min_size(at, g.size()).expand(3.0), 4.0, ink);
                         painter.galley(at, g, Color32::BLACK);
@@ -734,6 +831,10 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
+}
+
+fn last_error_none(sh: &Shared) -> bool {
+    sh.last_error.lock().unwrap().is_none()
 }
 
 /// A tiny localhost GET for `portal usage`; None if portal isn't answering.

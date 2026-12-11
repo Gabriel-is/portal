@@ -40,6 +40,8 @@ pub struct Frame {
     /// Number of secrets and blocked windows hidden in this frame.
     pub hidden_secrets: usize,
     pub hidden_windows: usize,
+    /// How many areas each privacy rule hid, e.g. [("entropy", 2), ("blocked-app", 1)].
+    pub hidden_rules: Vec<(&'static str, usize)>,
     /// The window this frame came from when watching windows directly (window mode).
     pub source: Option<String>,
 }
@@ -161,10 +163,14 @@ pub struct Shared {
     pub update: Mutex<crate::update::Status>,
     /// Parts of the last frame that were blacked out before reaching the agent, as
     /// fractions of the frame (x, y, w, h). Drawn on the overlay so the user knows.
-    pub hidden: Mutex<Vec<[f32; 4]>>,
+    pub hidden: Mutex<Vec<([f32; 4], &'static str)>>,
     /// Windows watched directly, even when covered (picked in the window picker).
     pub targets: Mutex<Vec<Target>>,
     pub picker_open: AtomicBool,
+    /// Rex terminal panes the user picked; read as text while watching.
+    pub rex_panes: Mutex<Vec<crate::rex::Pane>>,
+    /// The window the frame follows after "Frame it": its id and last seen rect, in points.
+    pub framed: Mutex<Option<(u32, (f32, f32, f32, f32))>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -206,6 +212,8 @@ impl Shared {
             hidden: Mutex::new(Vec::new()),
             targets: Mutex::new(Vec::new()),
             picker_open: AtomicBool::new(false),
+            rex_panes: Mutex::new(Vec::new()),
+            framed: Mutex::new(None),
         }
     }
 

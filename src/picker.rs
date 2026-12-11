@@ -66,7 +66,17 @@ fn label(r: &Row) -> String {
 /// go off the top of the display, keep the frame on screen and also watch the window
 /// directly, so the part under the bar still reaches the agent.
 fn frame_it(ctx: &egui::Context, sh: &Shared, r: &Row) {
-    let (x, y, w, h) = r.rect;
+    *sh.framed.lock().unwrap() = Some((r.id, r.rect));
+    if place(ctx, r.rect) {
+        add(sh, r);
+        sh.toast(format!("{} reaches the top of the screen: framed it and watching it directly too", r.app));
+    }
+}
+
+/// Move the frame around a window rect. True when the title bar had to stay below the top of
+/// the display, so the frame doesn't cover the window's top strip.
+fn place(ctx: &egui::Context, rect: (f32, f32, f32, f32)) -> bool {
+    let (x, y, w, h) = rect;
     let top = xcap::Monitor::from_point((x + w / 2.0) as i32, (y + h / 2.0) as i32)
         .ok()
         .and_then(|m| m.y().ok())
@@ -77,9 +87,36 @@ fn frame_it(ctx: &egui::Context, sh: &Shared, r: &Row) {
     let size = egui::vec2(w + 2.0 * EDGE, (y + h + EDGE) - oy);
     ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::OuterPosition(pos));
     ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::InnerSize(size));
-    if oy > y - BAR {
-        add(sh, r);
-        sh.toast(format!("{} reaches the top of the screen: framed it and watching it directly too", r.app));
+    oy > y - BAR
+}
+
+static FOLLOW_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Keep the frame on the window it was framed around: about four checks a second, and the
+/// frame moves when the window moves or resizes. Stops when the window closes or minimises.
+pub fn follow(ctx: &egui::Context, sh: &Shared) {
+    let Some((id, last)) = *sh.framed.lock().unwrap() else { return };
+    {
+        let mut at = FOLLOW_AT.lock().unwrap();
+        if at.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
+            ctx.request_repaint_after(Duration::from_millis(250));
+            return;
+        }
+        *at = Some(Instant::now());
+    }
+    ctx.request_repaint_after(Duration::from_millis(250));
+    let found = xcap::Window::all().unwrap_or_default().into_iter().find(|w| w.id().ok() == Some(id));
+    let Some(w) = found.filter(|w| !w.is_minimized().unwrap_or(false)) else {
+        *sh.framed.lock().unwrap() = None;
+        return;
+    };
+    let u = if cfg!(target_os = "macos") { 1.0 } else { w.current_monitor().and_then(|m| m.scale_factor()).unwrap_or(1.0) };
+    let (Ok(x), Ok(y), Ok(ww), Ok(hh)) = (w.x(), w.y(), w.width(), w.height()) else { return };
+    let rect = (x as f32 / u, y as f32 / u, ww as f32 / u, hh as f32 / u);
+    let moved = [rect.0 - last.0, rect.1 - last.1, rect.2 - last.2, rect.3 - last.3].iter().any(|d| d.abs() > 0.5);
+    if moved {
+        *sh.framed.lock().unwrap() = Some((id, rect));
+        place(ctx, rect);
     }
 }
 
@@ -96,7 +133,8 @@ pub fn show(ctx: &egui::Context, sh: &Shared, t: &Theme) {
     }
     let list = rows(sh);
     let (x, y, w, _) = sh.window_rect.lock().unwrap().unwrap_or((40.0, 40.0, 0.0, 0.0));
-    let h = (150.0 + list.len() as f32 * 40.0).min(640.0);
+    let rex = if crate::rex::available() { crate::rex::panes() } else { vec![] };
+    let h = (150.0 + list.len() as f32 * 40.0 + if rex.is_empty() { 0.0 } else { 40.0 + rex.len() as f32 * 34.0 }).min(720.0);
     let vb = egui::ViewportBuilder::default()
         .with_title("portal: windows")
         .with_position(egui::pos2((x + w / 2.0 - W / 2.0).max(8.0), y + 40.0))
@@ -150,17 +188,41 @@ pub fn show(ctx: &egui::Context, sh: &Shared, t: &Theme) {
                 }
             });
             *sh.targets.lock().unwrap() = targets.clone();
+            if !rex.is_empty() {
+                ui.separator();
+                ui.label(RichText::new("Rex panes: the agent reads their text, not pixels (far fewer tokens)").strong());
+                let mut picked = sh.rex_panes.lock().unwrap().clone();
+                egui::ScrollArea::vertical().id_salt("rex").max_height(200.0).show(ui, |ui| {
+                    for p in &rex {
+                        let mut on = picked.iter().any(|x| x.id == p.id);
+                        if ui.checkbox(&mut on, &p.title).on_hover_text("Read this pane's text while watching").changed() {
+                            if on {
+                                picked.push(p.clone());
+                            } else {
+                                picked.retain(|x| x.id != p.id);
+                            }
+                        }
+                    }
+                });
+                *sh.rex_panes.lock().unwrap() = picked;
+            }
             if let Some(r) = frame_row {
                 frame_it(&ctx, sh, &r);
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Watching {} window{} directly", targets.len(), if targets.len() == 1 { "" } else { "s" })).color(t.text_weak));
+                let np = sh.rex_panes.lock().unwrap().len();
+                let mut what = format!("Watching {} window{} directly", targets.len(), if targets.len() == 1 { "" } else { "s" });
+                if np > 0 {
+                    what += &format!(" and {np} Rex pane{}", if np == 1 { "" } else { "s" });
+                }
+                ui.label(RichText::new(what).color(t.text_weak));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Done").clicked() {
                         sh.picker_open.store(false, Ordering::Relaxed);
                     }
-                    if !targets.is_empty() && ui.button("Clear").clicked() {
+                    if (!targets.is_empty() || np > 0) && ui.button("Clear").clicked() {
                         sh.targets.lock().unwrap().clear();
+                        sh.rex_panes.lock().unwrap().clear();
                     }
                 });
             });

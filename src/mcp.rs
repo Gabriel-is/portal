@@ -412,10 +412,20 @@ fn image(f: &Frame, detail: &str, cfg: &Config) -> Value {
 
 fn describe(f: &Frame) -> String {
     let mut s = format!("frame #{} · {}x{} px · {:.1}s old", f.id, f.width, f.height, f.at.elapsed().as_secs_f32());
+    if f.jpeg.is_empty() {
+        s = format!("frame #{} · text only · {:.1}s old", f.id, f.at.elapsed().as_secs_f32());
+    }
     if let Some(src) = &f.source {
+        if f.jpeg.is_empty() {
+            s += &format!(" · {src} (its text, read through Rex; last lines of the screen)");
+            if f.hidden_secrets > 0 {
+                s += &format!(" · privacy: {} line(s) scrubbed", f.hidden_secrets);
+            }
+            return s;
+        }
         s += &format!(" · window watched directly: {src} (seen even when covered)");
         if f.hidden_secrets > 0 {
-            s += &format!(" · privacy: {} secret line(s) blacked out", f.hidden_secrets);
+            s += &format!(" · privacy: {} secret line(s) blacked out{}", f.hidden_secrets, rules(f));
         }
         return s;
     }
@@ -426,13 +436,23 @@ fn describe(f: &Frame) -> String {
         }
     }
     if f.hidden_secrets + f.hidden_windows > 0 {
-        s += &format!(" · privacy: {} secret line(s), {} window(s) blacked out", f.hidden_secrets, f.hidden_windows);
+        s += &format!(" · privacy: {} secret line(s), {} window(s) blacked out{}", f.hidden_secrets, f.hidden_windows, rules(f));
     }
     s
 }
 
+/// " (2 entropy, 1 blocked-app)": which rules hid what, so agent and user agree on what's missing.
+fn rules(f: &Frame) -> String {
+    if f.hidden_rules.is_empty() {
+        return String::new();
+    }
+    format!(" ({})", f.hidden_rules.iter().map(|(r, n)| format!("{n} {r}")).collect::<Vec<_>>().join(", "))
+}
+
 fn frame_content(f: &Frame, format: &str, detail: &str, cfg: &Config, out: &mut Vec<Value>) {
     out.push(text(describe(f)));
+    // Rex panes are text only: there is no image to send.
+    let format = if f.jpeg.is_empty() { "text" } else { format };
     if format == "text" || format == "both" {
         match &f.text {
             Some(lines) if !lines.is_empty() => out.push(text(format!("On-screen text:\n{}", lines.join("\n")))),
@@ -707,6 +727,9 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 "capture_error": shared.last_error.lock().unwrap().clone(),
                 "redacting_secrets": cfg.privacy.redact_secrets,
                 "blocked_apps": cfg.privacy.blocked_apps,
+                "windows_watched_directly": shared.targets.lock().unwrap().iter().map(|t| t.label.clone()).collect::<Vec<_>>(),
+                "rex_panes_read_as_text": shared.rex_panes.lock().unwrap().iter().map(|p| p.title.clone()).collect::<Vec<_>>(),
+                "following_framed_window": shared.framed.lock().unwrap().is_some(),
             }).to_string())])
         }
         "show_checklist" => {

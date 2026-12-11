@@ -209,6 +209,13 @@ Portal already spots secrets on screen. Let the user capture one into the macOS 
 - **Only the need-to-know** goes to the main session (a cross-session message or the bus), so the expensive session wakes only when it should.
 - **Later:** A/B-test the pre-reader model and thresholds.
 
+## Built in 0.6.0 (2026-12-10)
+
+- Frozen after minimise: shortcuts un-minimise portal first; restore resets click-through and redraws; a snip can't sit open out of sight. Reproduced with `PORTAL_SELFTEST=minimize` (dev aid); the Dock-restore path still needs Gabe's retest.
+- Idle mode: `frame.when_paused` full / border / hidden, click-through while paused, bar on hover. Frame it now follows its window (stops on a manual drag or resize).
+- 1e part 1: token-level bars where OCR is sure (Vision word boxes), bars bounded by window edge and text column, rule names on every hide, `ui.hidden_view` count/outline plus `hotkeys.toggle_hidden_view`.
+- Rex pane support, watching side: Windows → Rex panes reads a pane's text through `rex capture` (text-only frames, scrubbed). "Portal inside a Rex pane" still waits for Gabe.
+
 ## Round 4 results (2026-12-09, all on 0.5.0)
 
 Passed: 1 covered window watched directly, 2 Frame it, 3 fake secrets hidden, 4 card absent from captures, 5 card drag, 6 no half digits, 9 TextEdit stand-in block plus Allow/Deny both ways, 10 Rex work tab blacked out.

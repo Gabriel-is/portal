@@ -82,14 +82,15 @@ fn heading(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(s).strong().size(15.0));
 }
 
-const KEYS: [&str; 4] = ["Watch / pause", "Show / hide", "Screenshot a region", "Screenshot, copy the path"];
+const KEYS: [&str; 5] = ["Watch / pause", "Show / hide", "Screenshot a region", "Screenshot, copy the path", "Outline hidden areas"];
 
 fn key_mut(c: &mut Config, which: usize) -> &mut String {
     match which {
         0 => &mut c.hotkeys.toggle_watch,
         1 => &mut c.hotkeys.toggle_visible,
         2 => &mut c.shots.region_hotkey,
-        _ => &mut c.shots.region_path_hotkey,
+        3 => &mut c.shots.region_path_hotkey,
+        _ => &mut c.hotkeys.toggle_hidden_view,
     }
 }
 
@@ -399,6 +400,13 @@ impl Panel {
             }
         });
         ui.checkbox(&mut c.frame.glass, "Frosted glass while paused");
+        ui.horizontal(|ui| {
+            ui.label("While paused:");
+            for (v, name) in [("full", "full frame"), ("border", "thin border"), ("hidden", "hidden")] {
+                ui.selectable_value(&mut c.frame.when_paused, v.to_string(), name);
+            }
+        });
+        ui.label(RichText::new("Thin border and hidden let clicks through the frame and show the title bar when the pointer reaches it.").color(t.text_weak));
 
         heading(ui, "Updates");
         ui.checkbox(&mut c.ui.check_updates, "Check for updates once a day");

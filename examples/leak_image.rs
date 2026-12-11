@@ -36,5 +36,12 @@ fn main() {
     for (i, l) in lines.iter().enumerate() {
         imageproc::drawing::draw_text_mut(&mut img, image::Rgba([20, 20, 20, 255]), 60, 120 + i as i32 * (px * 1.5) as i32, PxScale::from(px), &font, l);
     }
+    // COLUMNS2: a second column of ordinary text on the same rows (a terminal beside an
+    // editor), which a bar on the left must not run over.
+    if std::env::var("COLUMNS2").is_ok() {
+        for i in 0..lines.len() {
+            imageproc::drawing::draw_text_mut(&mut img, image::Rgba([20, 20, 20, 255]), (w / 2) as i32 + 40, 120 + i as i32 * (px * 1.5) as i32, PxScale::from(px), &font, &format!("right column line {i} stays visible"));
+        }
+    }
     img.save(&out).unwrap();
 }

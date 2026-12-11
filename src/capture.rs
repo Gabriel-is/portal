@@ -120,6 +120,7 @@ fn run(shared: Arc<Shared>) {
                     }
                 }
                 watch_windows(&shared, &cfg);
+                crate::rex::watch(&shared, &cfg);
             }
         }
         prune(&shared, cfg.capture.keep_seconds, cfg.capture.max_frames);
@@ -267,10 +268,24 @@ fn process(shared: &Shared, region: Region, mut img: RgbaImage, target: Option<&
         })
         .collect() };
 
+    // What was hidden and why, for the overlay and the agent's privacy note.
+    let mut areas: Vec<([f32; 4], &'static str)> = if target.is_none() && hidden_windows > 0 {
+        hidden_areas(&original, &img).into_iter().map(|r| (r, "blocked-app")).collect()
+    } else {
+        vec![]
+    };
+
     // 2. Find text on screen and black out anything that looks like a secret.
+    let cols: Vec<(u32, u32, u32, u32)> = if target.is_some() { vec![] } else { wins.iter().filter_map(|w| m.rect(w)).collect() };
     let (text, hidden_secrets) = if cfg.privacy.redact_secrets {
-        match redact_secrets(&mut img, &cfg, &shared.detector.read().unwrap()) {
-            Ok((t, n)) => (Some(t), n),
+        match redact_secrets(&mut img, &cfg, &shared.detector.read().unwrap(), &cols) {
+            Ok(r) => {
+                let (fw, fh) = (img.width() as f32, img.height() as f32);
+                areas.extend(r.areas.iter().map(|a| {
+                    ([a.x0 as f32 / fw, a.y0 as f32 / fh, (a.x1 - a.x0) as f32 / fw, (a.y1 - a.y0) as f32 / fh], a.rule)
+                }));
+                (Some(r.text), r.lines)
+            }
             Err(e) if cfg.privacy.fail_closed => {
                 return Err(format!("{e}; frame withheld because secret redaction is on (privacy.fail_closed)"));
             }
@@ -282,9 +297,16 @@ fn process(shared: &Shared, region: Region, mut img: RgbaImage, target: Option<&
     } else {
         (None, 0)
     };
+    let mut hidden_rules: Vec<(&'static str, usize)> = vec![];
+    for (_, rule) in &areas {
+        match hidden_rules.iter_mut().find(|(r, _)| r == rule) {
+            Some(e) => e.1 += 1,
+            None => hidden_rules.push((rule, 1)),
+        }
+    }
 
     if target.is_none() {
-        *shared.hidden.lock().unwrap() = hidden_areas(&original, &img);
+        *shared.hidden.lock().unwrap() = areas;
         shared.repaint();
     }
     drop(original);
@@ -313,6 +335,7 @@ fn process(shared: &Shared, region: Region, mut img: RgbaImage, target: Option<&
         apps,
         hidden_secrets,
         hidden_windows,
+        hidden_rules,
         source,
     };
     let mut frames = shared.frames.lock().unwrap();
@@ -321,11 +344,19 @@ fn process(shared: &Shared, region: Region, mut img: RgbaImage, target: Option<&
     Ok(())
 }
 
-/// OCR the image, black out lines that look like secrets, and return the scrubbed text (reading order).
-pub fn redact_secrets(img: &mut RgbaImage, cfg: &crate::config::Config, det: &privacy::Detector) -> Result<(Vec<String>, usize), String> {
+/// What redaction did to a frame: the scrubbed text (reading order), how many lines were
+/// secret, and each blacked-out area with the rule behind it.
+pub struct Redacted {
+    pub text: Vec<String>,
+    pub lines: usize,
+    pub areas: Vec<privacy::Hidden>,
+}
+
+/// OCR the image and black out anything that looks like a secret. `windows` are the visible
+/// windows' rectangles in image pixels, front to back, so a bar stops at its own window's edge
+/// instead of running over the window next to it.
+pub fn redact_secrets(img: &mut RgbaImage, cfg: &crate::config::Config, det: &privacy::Detector, windows: &[(u32, u32, u32, u32)]) -> Result<Redacted, String> {
     let lines = ocr::recognize(img, cfg.privacy.ocr_level == "accurate")?;
-    let mut hidden = 0;
-    let mut out = Vec::with_capacity(lines.len());
     let width = img.width() as f32;
     // Fail closed on text OCR couldn't read well: a long unbroken run read with low
     // confidence may be a key the model can still read in the image.
@@ -364,47 +395,102 @@ pub fn redact_secrets(img: &mut RgbaImage, cfg: &crate::config::Config, det: &pr
             }
         }
     }
-    let secret: Vec<bool> = lines.iter().enumerate().map(|(i, l)| det.is_secret(&l.text) || unsure(l) || blocked[i]).collect();
-    // Anything to the right of a secret on the same row is blacked out in the image too,
-    // so keep the text output consistent with it.
-    let covered: Vec<bool> = lines.iter().enumerate().map(|(i, l)| {
-        secret[i] || lines.iter().enumerate().any(|(j, s)| {
-            secret[j] && l.x >= s.x && (l.y + l.h).min(s.y + s.h) - l.y.max(s.y) > 0.5 * l.h.min(s.h)
-        })
-    }).collect();
-    for (i, l) in lines.iter().enumerate() {
-        if covered[i] && !secret[i] {
-            out.push("[REDACTED]".into());
-            continue;
+    let rule: Vec<Option<&'static str>> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| if blocked[i] { Some("title-word") } else { det.rule(&l.text).or(unsure(l).then_some("low-confidence")) })
+        .collect();
+    let same_row = |a: &ocr::Line, b: &ocr::Line| (a.y + a.h).min(b.y + b.h) - a.y.max(b.y) > 0.5 * a.h.min(b.h);
+    // Where a bar on this line may end: the edge of the window it's in, or the start of the
+    // next text column (a big gap on the same row), whichever comes first. OCR boxes can be
+    // shorter than the text, so without a column break the bar runs to the window's edge.
+    let right_limit = |i: usize| -> f32 {
+        let l = &lines[i];
+        let (px, py) = (l.x + 1.0, l.y + l.h / 2.0);
+        let mut limit = windows
+            .iter()
+            .find(|r| px >= r.0 as f32 && px < r.2 as f32 && py >= r.1 as f32 && py < r.3 as f32)
+            .map(|r| r.2 as f32)
+            .unwrap_or(width);
+        let mut row: Vec<&ocr::Line> = lines.iter().filter(|o| o.x >= l.x + l.w - 1.0 && same_row(o, l)).collect();
+        row.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let mut end = l.x + l.w;
+        for o in row {
+            if o.x - end > 4.0 * l.h.max(o.h) {
+                limit = limit.min(o.x - 2.0);
+                break;
+            }
+            end = end.max(o.x + o.w);
         }
-        if secret[i] {
-            hidden += 1;
-            // OCR can split one visual line into pieces and report a box that's shorter than
-            // the text, so cover from the line's start to the right edge of the image, and
-            // grow up/down to any other piece on the same row.
-            let (mut top, mut bottom) = (l.y, l.y + l.h);
-            for o in &lines {
-                let overlap = (o.y + o.h).min(l.y + l.h) - o.y.max(l.y);
-                if overlap > 0.5 * o.h.min(l.h) && o.x + o.w > l.x {
-                    top = top.min(o.y);
-                    bottom = bottom.max(o.y + o.h);
+        limit
+    };
+    let mut areas: Vec<privacy::Hidden> = vec![];
+    for (i, l) in lines.iter().enumerate() {
+        let Some(why) = rule[i] else { continue };
+        // OCR can split one visual line into pieces: grow up/down to any other piece on the row.
+        let (mut top, mut bottom) = (l.y, l.y + l.h);
+        for o in &lines {
+            if same_row(o, l) && o.x + o.w > l.x {
+                top = top.min(o.y);
+                bottom = bottom.max(o.y + o.h);
+            }
+        }
+        // Generous: Vision's boxes for digit-only text can sit tight or a little high,
+        // which left the lower half of a card number visible.
+        let pad = (l.h * 0.6).max(4.0);
+        let limit = right_limit(i);
+        // Where OCR is sure and knows each word's box, hide just the secret words (and any
+        // number-ish words right after them, in case the key was split). Otherwise hide from
+        // the line's start to the column or window edge.
+        let tight = matches!(why, "pattern" | "card" | "entropy" | "mixed-token") && l.conf >= 0.95 && !l.words.is_empty();
+        let span = tight.then(|| {
+            let spans = det.spans(&l.text);
+            let chars: Vec<char> = l.text.chars().collect();
+            let mut sel: Option<(usize, usize)> = None;
+            for (k, w) in l.words.iter().enumerate() {
+                if spans.iter().any(|&(a, b)| a < w.end && b > w.start) {
+                    sel = Some(sel.map_or((k, k), |(a, _)| (a, k)));
                 }
             }
-            // Generous: Vision's boxes for digit-only text can sit tight or a little high,
-            // which left the lower half of a card number visible.
-            let pad = (l.h * 0.6).max(4.0);
-            privacy::fill(
-                img,
-                (l.x - pad).max(0.0) as u32,
-                (top - pad).max(0.0) as u32,
-                width as u32,
-                (bottom + pad) as u32,
-                Rgba([0, 0, 0, 255]),
-            );
-        }
-        out.push(if blocked[i] { "[REDACTED]".into() } else { det.scrub(&l.text) });
+            let (a, mut b) = sel?;
+            while let Some(next) = l.words.get(b + 1) {
+                let word: String = chars[next.start..next.end].iter().collect();
+                if word.chars().any(|c| c.is_ascii_digit()) || word.chars().count() >= 12 {
+                    b += 1;
+                } else {
+                    break;
+                }
+            }
+            Some((l.words[a].x0 - pad, (l.words[b].x1 + pad).min(limit)))
+        }).flatten();
+        let (x0, x1) = span.unwrap_or((l.x - pad, limit));
+        let area = privacy::Hidden {
+            x0: x0.max(0.0) as u32,
+            y0: (top - pad).max(0.0) as u32,
+            x1: (x1.min(width) as u32).max(x0.max(0.0) as u32 + 1),
+            y1: ((bottom + pad) as u32).min(img.height()),
+            rule: why,
+        };
+        privacy::fill(img, area.x0, area.y0, area.x1, area.y1, Rgba([0, 0, 0, 255]));
+        areas.push(area);
     }
-    Ok((out, hidden))
+    // Text output matches the image: a line that sits under a bar is [REDACTED] too.
+    let mut text = Vec::with_capacity(lines.len());
+    for (i, l) in lines.iter().enumerate() {
+        let under = areas.iter().any(|a| {
+            let (ax0, ax1, ay0, ay1) = (a.x0 as f32, a.x1 as f32, a.y0 as f32, a.y1 as f32);
+            let ov = (l.y + l.h).min(ay1) - l.y.max(ay0);
+            ov > 0.5 * l.h && l.x < ax1 && l.x + l.w > ax0
+        });
+        text.push(match rule[i] {
+            Some("title-word") => "[REDACTED]".to_string(),
+            Some(_) => det.scrub(&l.text),
+            None if under => "[REDACTED]".to_string(),
+            None => det.scrub(&l.text),
+        });
+    }
+    let n = rule.iter().filter(|r| r.is_some()).count();
+    Ok(Redacted { text, lines: n, areas })
 }
 
 pub fn encode(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {

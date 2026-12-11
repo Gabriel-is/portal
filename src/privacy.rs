@@ -42,9 +42,57 @@ impl Detector {
         Self { patterns }
     }
 
+    #[cfg(test)]
     pub fn is_secret(&self, text: &str) -> bool {
+        self.rule(text).is_some()
+    }
+
+    /// Which rule calls this text a secret: "pattern" (a known key format, a password=…
+    /// assignment, your own patterns or emails), "card", "entropy" or "mixed-token".
+    pub fn rule(&self, text: &str) -> Option<&'static str> {
         let text = &normalize(text);
-        self.patterns.iter().any(|r| r.is_match(text)) || text.split(token_sep).any(|t| high_entropy(t) || mixed_token(t)) || card_number(text)
+        if self.patterns.iter().any(|r| r.is_match(text)) {
+            return Some("pattern");
+        }
+        if card_number(text) {
+            return Some("card");
+        }
+        for t in text.split(token_sep) {
+            if high_entropy(t) {
+                return Some("entropy");
+            }
+            if mixed_token(t) {
+                return Some("mixed-token");
+            }
+        }
+        None
+    }
+
+    /// Char ranges of `text` that are secret, for hiding just those words.
+    pub fn spans(&self, text: &str) -> Vec<(usize, usize)> {
+        // normalize maps char for char, so char positions line up with the original.
+        let t = normalize(text);
+        let ci = |b: usize| t[..b].chars().count();
+        let mut out = vec![];
+        for r in &self.patterns {
+            out.extend(r.find_iter(&t).map(|m| (ci(m.start()), ci(m.end()))));
+        }
+        out.extend(card_re().find_iter(&t).filter(|m| card_number(m.as_str())).map(|m| (ci(m.start()), ci(m.end()))));
+        let mut start = None;
+        let chars: Vec<char> = t.chars().collect();
+        for (i, &c) in chars.iter().chain(std::iter::once(&' ')).enumerate() {
+            if token_sep(c) {
+                if let Some(s0) = start.take() {
+                    let tok: String = chars[s0..i].iter().collect();
+                    if high_entropy(&tok) || mixed_token(&tok) {
+                        out.push((s0, i));
+                    }
+                }
+            } else if start.is_none() {
+                start = Some(i);
+            }
+        }
+        out
     }
 
     /// The text with every secret replaced by [REDACTED].
@@ -242,7 +290,7 @@ pub struct Mapping {
 
 impl Mapping {
     /// A window's rectangle in image pixels, clipped to the image.
-    fn rect(&self, w: &Win) -> Option<(u32, u32, u32, u32)> {
+    pub fn rect(&self, w: &Win) -> Option<(u32, u32, u32, u32)> {
         let x0 = ((w.x - self.rx) * self.sx).floor().max(0.0) as u32;
         let y0 = ((w.y - self.ry) * self.sy).floor().max(0.0) as u32;
         let x1 = (((w.x + w.w - self.rx) * self.sx).ceil().max(0.0) as u32).min(self.iw);
@@ -298,6 +346,16 @@ pub fn visible(wins: &[Win], m: &Mapping) -> Vec<(usize, f32)> {
     }
     let total = (GX * GY) as f32;
     counts.iter().enumerate().filter(|(_, c)| **c > 0).map(|(i, c)| (i, *c as f32 / total)).collect()
+}
+
+/// A part of a frame that was hidden, in image pixels, and the rule that hid it.
+#[derive(Clone, Debug)]
+pub struct Hidden {
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
+    pub rule: &'static str,
 }
 
 pub fn fill(img: &mut RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32, c: Rgba<u8>) {
