@@ -23,6 +23,7 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>12.3</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Portal listens only when you turn Listen on. Speech is turned into text on this Mac and the audio is never saved.</string>
   <key>NSScreenCaptureUsageDescription</key><string>Portal shares the screen area you frame with your AI agent.</string>
 </dict></plist>
 PLIST

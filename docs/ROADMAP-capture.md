@@ -209,6 +209,16 @@ Portal already spots secrets on screen. Let the user capture one into the macOS 
 - **Only the need-to-know** goes to the main session (a cross-session message or the bus), so the expensive session wakes only when it should.
 - **Later:** A/B-test the pre-reader model and thresholds.
 
+## Built in 0.7.0 (2026-12-12): Listen, phase 1, plus privacy by voice
+
+Pulled ahead of wave 2 at Gabe's request. Built on feat/listen, stacked on feat/0.6.0.
+- Mic via cpal, energy speech detector (300 ms pre-roll, ends after 600 ms quiet, 10 s cap), whisper.cpp through whisper-rs (Metal). base.en by default (148 MB), tiny.en and small.en offered; downloaded to the config folder's models/ only when the user clicks Download. ~50 ms per piece of speech on the Mini.
+- Audio is transcribed and dropped piece by piece; text is kept in memory for `listen.keep_seconds` (default 300), scrubbed by the screen detector, blocked title words and a new spoken-secret rule.
+- Go dark: `listen.dark_phrases` (default "portal, go dark", "private for a minute"), `ears_off_phrases` ("don't listen"), `eyes_off_phrases` ("don't watch"), `back_phrases` ("portal, I'm back"). Fuzzy match, lenient for dark (0.72, wake word optional), strict for back (0.86, wake word required); dark wins when both are heard. The trigger piece and the 15 s before it are dropped. While dark, speech is still transcribed only to hear the come-back phrase; nothing is kept. Watch clears eyes-dark, Listen clears ears-dark.
+- Agents: `listen {seconds}`, `wait_for_speech {phrase?, since?, timeout}`; while dark, screen and speech tools return "User went private"; `next_input` gets "user went private" / "user is back"; `status` has `listening` and `private`. Removing a go-dark phrase or adding a come-back phrase by `set_config` needs on-screen Allow.
+- Dev aid: `portal hear <ggml-model.bin> <16 kHz mono wav>` runs a recording through the same segmenter, model and rules (use `say -o x.wav --data-format=LEI16@16000` for stand-ins).
+- Not yet (phase 2+): system audio and the Others track, transcripts on disk, auto-record on call apps, live captions, a model checksum, Windows mic permission flow, a mic-level meter in the title bar. macOS still shows its own orange mic dot while dark (the mic stays open to hear "I'm back").
+
 ## Built in 0.6.0 (2026-12-10)
 
 - Frozen after minimise: shortcuts un-minimise portal first; restore resets click-through and redraws; a snip can't sit open out of sight. Reproduced with `PORTAL_SELFTEST=minimize` (dev aid); the Dock-restore path still needs Gabe's retest.

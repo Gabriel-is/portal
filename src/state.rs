@@ -171,6 +171,8 @@ pub struct Shared {
     pub rex_panes: Mutex<Vec<crate::rex::Pane>>,
     /// The window the frame follows after "Frame it": its id and last seen rect, in points.
     pub framed: Mutex<Option<(u32, (f32, f32, f32, f32))>>,
+    /// Listening and privacy by voice.
+    pub ears: crate::listen::Ears,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +216,7 @@ impl Shared {
             picker_open: AtomicBool::new(false),
             rex_panes: Mutex::new(Vec::new()),
             framed: Mutex::new(None),
+            ears: Default::default(),
         }
     }
 

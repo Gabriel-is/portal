@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- **Portal can listen.** Turn Listen on with Ctrl+Option+Cmd+L or in Settings → Listen, and your agent can read what you said in the last few minutes. Speech becomes text on your Mac (a one-time 148 MB model download you approve); audio is never saved, and text is kept in memory only, with secrets scrubbed. Listening starts off every time portal opens, and only you can turn it on.
+- **Say "portal, go dark".** Watching and listening stop at once, what you said in the moments before is dropped, and your agent only hears "user went private". Say "portal, I'm back" (or press Watch or Listen) to return. "Don't listen" and "don't watch" turn off just one. If portal isn't sure it heard the phrase, it goes dark anyway. Change the phrases in Settings.
+- **Spoken secrets are hidden.** Anything after "my password is", "the PIN's", "API key:" and the like is replaced with [REDACTED] before your agent sees it.
+
 ## 0.6.0
 
 - **No more frozen portal after minimising.** A shortcut pressed while portal is minimised now brings it back first, so watching or a screenshot never starts out of sight. Restoring redraws right away.

@@ -1,6 +1,6 @@
 [package]
 name = "portal"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 description = "Frame part of your screen; AI agents watch it over MCP"
@@ -23,6 +23,8 @@ raw-window-handle = "0.6"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 sha2 = "0.11"
+whisper-rs = "0.16.0"
+cpal = "0.18.2"
 
 [build-dependencies]
 winresource = "0.1"
@@ -36,6 +38,7 @@ objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NS
 objc2-vision = { version = "0.3", features = ["VNRequest", "VNRecognizeTextRequest", "VNRequestHandler", "VNObservation", "VNTypes", "objc2-core-graphics"] }
 objc2-core-graphics = { version = "0.3", features = ["CGImage", "CGDataProvider", "CGColorSpace", "CGEvent", "CGEventTypes", "CGWindow"] }
 objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFData"] }
+whisper-rs = { version = "0.16.0", features = ["metal"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Foundation", "Foundation_Collections", "Globalization"] }

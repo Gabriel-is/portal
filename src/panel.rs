@@ -24,7 +24,7 @@ pub struct Panel {
     recording: Option<usize>,
     record_error: Option<String>,
     /// Text-field drafts for list settings, committed when focus leaves.
-    drafts: Option<[String; 3]>,
+    drafts: Option<[String; 5]>,
     folder_draft: Option<String>,
     /// Last Screen Recording check (time, allowed).
     access_checked: Option<(std::time::Instant, bool)>,
@@ -82,7 +82,7 @@ fn heading(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(s).strong().size(15.0));
 }
 
-const KEYS: [&str; 5] = ["Watch / pause", "Show / hide", "Screenshot a region", "Screenshot, copy the path", "Outline hidden areas"];
+const KEYS: [&str; 6] = ["Watch / pause", "Show / hide", "Screenshot a region", "Screenshot, copy the path", "Outline hidden areas", "Listen on / off"];
 
 fn key_mut(c: &mut Config, which: usize) -> &mut String {
     match which {
@@ -90,7 +90,8 @@ fn key_mut(c: &mut Config, which: usize) -> &mut String {
         1 => &mut c.hotkeys.toggle_visible,
         2 => &mut c.shots.region_hotkey,
         3 => &mut c.shots.region_path_hotkey,
-        _ => &mut c.hotkeys.toggle_hidden_view,
+        4 => &mut c.hotkeys.toggle_hidden_view,
+        _ => &mut c.hotkeys.toggle_listen,
     }
 }
 
@@ -300,7 +301,13 @@ impl Panel {
         ui.checkbox(&mut c.privacy.redact_emails, "Hide email addresses");
         ui.checkbox(&mut c.privacy.share_window_titles, "Tell the agent window titles (not just app names)");
         let drafts = self.drafts.get_or_insert_with(|| {
-            [old.privacy.blocked_apps.join(", "), old.privacy.blocked_title_words.join(", "), old.privacy.extra_secret_patterns.join("  ")]
+            [
+                old.privacy.blocked_apps.join(", "),
+                old.privacy.blocked_title_words.join(", "),
+                old.privacy.extra_secret_patterns.join("  "),
+                old.listen.dark_phrases.join(", "),
+                old.listen.back_phrases.join(", "),
+            ]
         });
         ui.label("Never show these apps (comma-separated):");
         if ui.add(egui::TextEdit::multiline(&mut drafts[0]).desired_rows(2).desired_width(ui.available_width())).lost_focus() {
@@ -314,6 +321,48 @@ impl Panel {
         if ui.add(egui::TextEdit::singleline(&mut drafts[2]).desired_width(ui.available_width()).code_editor()).lost_focus() {
             c.privacy.extra_secret_patterns = drafts[2].split("  ").map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
         }
+
+        heading(ui, "Listen");
+        let ears = &sh.ears;
+        let on = ears.on.load(std::sync::atomic::Ordering::Relaxed);
+        ui.horizontal(|ui| {
+            let status = ears.status();
+            ui.label(if on { format!("Listening: {status}") } else { "Not listening. Listening starts off every time portal opens.".into() });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(if on { "Stop listening" } else { "Start listening" }).clicked() {
+                    ears.toggle_requested.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        });
+        egui::ComboBox::from_label("Speech model")
+            .selected_text(format!("{} ({} MB)", c.listen.model, crate::listen::model_size_mb(&c.listen.model)))
+            .show_ui(ui, |ui| {
+                for (m, mb) in crate::listen::MODELS {
+                    ui.selectable_value(&mut c.listen.model, m.to_string(), format!("{m} ({mb} MB){}", if m == "base.en" { ", recommended" } else { "" }));
+                }
+            });
+        if !crate::listen::has_model(&c.listen.model) {
+            let st = ears.status();
+            if st.starts_with("downloading") {
+                ui.label(RichText::new(st).color(t.text_weak));
+            } else if ui.button(format!("Download {} ({} MB, once, from Hugging Face)", c.listen.model, crate::listen::model_size_mb(&c.listen.model))).clicked() {
+                ears.download_requested.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        ui.label("Go dark (stop watching and listening) when you say (comma-separated):");
+        if ui.add(egui::TextEdit::singleline(&mut drafts[3]).desired_width(ui.available_width())).lost_focus() {
+            c.listen.dark_phrases = split_list(&drafts[3], ',');
+        }
+        ui.label("Come back when you say:");
+        if ui.add(egui::TextEdit::singleline(&mut drafts[4]).desired_width(ui.available_width())).lost_focus() {
+            c.listen.back_phrases = split_list(&drafts[4], ',');
+        }
+        ui.label(RichText::new(format!(
+            "Speech is turned into text on this Mac; audio is never saved. Agents can read the last {} min of text, scrubbed like the screen. \
+             \"don't listen\" stops listening only, \"don't watch\" stops watching only. When portal isn't sure it heard you, it goes dark. \
+             Watch or Listen also brings that side back.",
+            c.listen.keep_seconds / 60
+        )).color(t.text_weak));
 
         heading(ui, "Tokens");
         egui::ComboBox::from_label("Estimate for")

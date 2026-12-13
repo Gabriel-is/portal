@@ -46,6 +46,17 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
+/// Same as `agent` but with room for large downloads (speech models).
+pub fn agent_long() -> ureq::Agent {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(3600)))
+        .user_agent(concat!("portal/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
+}
+
 fn version_tuple(v: &str) -> (u32, u32, u32) {
     let mut it = v.trim_start_matches('v').split(|c: char| !c.is_ascii_digit()).map(|x| x.parse().unwrap_or(0));
     (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))

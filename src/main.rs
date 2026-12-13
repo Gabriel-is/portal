@@ -3,6 +3,7 @@
 mod capture;
 mod config;
 mod hotkeys;
+mod listen;
 mod mcp;
 mod ocr;
 mod panel;
@@ -89,6 +90,24 @@ fn parse_args() -> Args {
         Some("skill") => {
             print!("{}", mcp::SKILL);
             std::process::exit(0);
+        }
+        Some("hear") => {
+            it.next();
+            let (Some(model), Some(wav)) = (it.next(), it.next()) else {
+                eprintln!("usage: portal hear <ggml-model.bin> <16 kHz mono wav>   (dev aid: what Listen would do)");
+                std::process::exit(2);
+            };
+            let bytes = std::fs::read(&wav).unwrap_or_else(|e| panic!("{wav}: {e}"));
+            let samples = listen::wav_16k_mono(&bytes).unwrap_or_else(|e| panic!("{wav}: {e}"));
+            let mut cfg = config::Config::load();
+            cfg.sanitize();
+            match listen::hear(&model, samples, &cfg) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
         }
         Some("preview") => {
             it.next();
@@ -181,6 +200,7 @@ fn main() -> eframe::Result {
     mcp::spawn(shared.clone(), args.bind.clone(), args.token.clone());
     capture::spawn(shared.clone());
     update::spawn_daily(shared.clone());
+    listen::spawn(shared.clone());
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -250,6 +270,10 @@ struct App {
 
 impl App {
     fn set_watching(&self, on: bool) {
+        if on {
+            // The user pressing Watch is a way back from "don't watch" / "go dark".
+            listen::clear(&self.shared, true);
+        }
         self.shared.watching.store(on, Ordering::Relaxed);
         if !on {
             self.shared.frames.lock().unwrap().clear();
@@ -356,6 +380,21 @@ impl eframe::App for App {
                 }
                 self.set_watching(on);
             }
+        }
+        if sh.ears.toggle_requested.swap(false, Ordering::Relaxed) {
+            let ears = &sh.ears;
+            if ears.dark().ears {
+                // Listen while dark means "listen again", not off.
+                listen::clear(&sh, false);
+                ears.on.store(true, Ordering::Relaxed);
+            } else {
+                let on = !ears.on.load(Ordering::Relaxed);
+                ears.on.store(on, Ordering::Relaxed);
+                if on && !listen::has_model(&cfg.listen.model) {
+                    self.panel.open = Some(panel::Tab::Settings);
+                }
+            }
+            ears.new_speech.notify_all();
         }
         if let Some(copy_path) = sh.snip_requested.lock().unwrap().take() {
             if self.snip.is_some() {
@@ -667,6 +706,9 @@ impl eframe::App for App {
         let err = sh.last_error.lock().unwrap().clone();
         let tokens = sh.usage.lock().unwrap().total();
         let toast = sh.toast.lock().unwrap().clone().filter(|(_, until)| *until > std::time::Instant::now()).map(|(m, _)| m);
+        let dark = sh.ears.dark();
+        let listening = sh.ears.on.load(Ordering::Relaxed);
+        let ears_status = sh.ears.status();
         let (label, color) = if let Some(p) = &pending {
             (format!("Agent wants to {p}"), t.text)
         } else if let Some(m) = &toast {
@@ -675,12 +717,22 @@ impl eframe::App for App {
             (format!("Agent: {c}"), t.agent)
         } else if let update::Status::Installing(m) = &update {
             (format!("Updating: {m}"), t.accent)
+        } else if dark.any() {
+            let back = cfg.listen.back_phrases.first().cloned().unwrap_or_default();
+            let eyes = if dark.eyes { "watching off" } else if watching { "watching" } else { "paused" };
+            let ears = if dark.ears { "listening off" } else if listening { "listening" } else { "not listening" };
+            (format!("private · {ears} · {eyes} · say \"{back}\""), t.accent)
+        } else if listening && ears_status != "listening" && ears_status != "off" && !watching {
+            (format!("Listen: {ears_status}"), t.text)
         } else if let (Some(e), true) = (&err, watching) {
             (e.clone(), t.watch)
         } else if watching {
             let n = sh.hidden.lock().unwrap().len();
             let nw = sh.targets.lock().unwrap().len() + sh.rex_panes.lock().unwrap().len();
             let mut base = if cfg.ui.token_meter { "watching".to_string() } else { format!("watching · ~{} tokens sent", human(tokens)) };
+            if listening {
+                base = if ears_status == "listening" { format!("{base} · listening") } else { format!("{base} · Listen: {ears_status}") };
+            }
             if nw > 0 {
                 base += &format!(" · +{nw} source{}", if nw == 1 { "" } else { "s" });
             }
@@ -690,7 +742,7 @@ impl eframe::App for App {
                 (base, t.text_weak)
             }
         } else {
-            ("portal · paused".to_string(), t.text_weak)
+            (if listening { "portal · paused · listening".to_string() } else { "portal · paused".to_string() }, t.text_weak)
         };
         let mut label_end = x - 4.0;
         if cfg.ui.token_meter && pending.is_none() && (tokens > 0 || watching) {

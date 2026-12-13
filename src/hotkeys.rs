@@ -13,6 +13,7 @@ enum Action {
     ToggleWatch,
     ToggleVisible,
     ToggleHiddenView,
+    ToggleListen,
     Region,
     RegionPath,
     CancelSnip,
@@ -47,6 +48,7 @@ impl Hotkeys {
                     c.ui.hidden_view = if c.ui.hidden_view == "outline" { "count".into() } else { "outline".into() };
                     s.apply_config(c);
                 }
+                Some(Action::ToggleListen) => s.ears.toggle_requested.store(true, Ordering::Relaxed),
                 Some(Action::Region) => *s.snip_requested.lock().unwrap() = Some(false),
                 Some(Action::RegionPath) => *s.snip_requested.lock().unwrap() = Some(true),
                 Some(Action::CancelSnip) => s.snip_cancel.store(true, Ordering::Relaxed),
@@ -93,6 +95,7 @@ impl Hotkeys {
             (&want.toggle_watch, Action::ToggleWatch, "Watch / pause"),
             (&want.toggle_visible, Action::ToggleVisible, "Show / hide"),
             (&want.toggle_hidden_view, Action::ToggleHiddenView, "Outline hidden areas"),
+            (&want.toggle_listen, Action::ToggleListen, "Listen on / off"),
             (&shots.region_hotkey, Action::Region, "Region screenshot"),
             (&shots.region_path_hotkey, Action::RegionPath, "Region screenshot, copy path"),
         ] {

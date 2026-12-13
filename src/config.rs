@@ -13,6 +13,40 @@ pub struct Config {
     pub ui: Ui,
     pub frame: FrameStyle,
     pub shots: Shots,
+    pub listen: Listen,
+}
+
+/// Listening (the mic, transcribed on this machine) and privacy by voice.
+/// Listening itself is never stored here: it starts off at every launch.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Listen {
+    /// Speech model: "tiny.en", "base.en" or "small.en". Downloaded once, after the user agrees.
+    pub model: String,
+    /// Seconds of transcribed speech kept in memory for agents. Audio itself is never kept.
+    pub keep_seconds: u32,
+    /// Say one to stop watching and listening at once.
+    pub dark_phrases: Vec<String>,
+    /// Say one to stop listening only.
+    pub ears_off_phrases: Vec<String>,
+    /// Say one to stop watching only.
+    pub eyes_off_phrases: Vec<String>,
+    /// Say one to turn both back on (the wake word is required).
+    pub back_phrases: Vec<String>,
+}
+
+impl Default for Listen {
+    fn default() -> Self {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect();
+        Self {
+            model: "base.en".into(),
+            keep_seconds: 300,
+            dark_phrases: v(&["portal, go dark", "private for a minute"]),
+            ears_off_phrases: v(&["don't listen"]),
+            eyes_off_phrases: v(&["don't watch"]),
+            back_phrases: v(&["portal, I'm back"]),
+        }
+    }
 }
 
 /// Screenshots you take yourself (the ShareX-style hotkeys) and ones an agent asks for.
@@ -118,14 +152,16 @@ pub struct Hotkeys {
     pub toggle_visible: String,
     /// Switch between outlining hidden areas (testing) and a small count (normal).
     pub toggle_hidden_view: String,
+    /// Start or stop listening.
+    pub toggle_listen: String,
 }
 
 impl Default for Hotkeys {
     fn default() -> Self {
         if cfg!(target_os = "macos") {
-            Self { toggle_watch: "Ctrl+Alt+Cmd+P".into(), toggle_visible: "Ctrl+Alt+Cmd+H".into(), toggle_hidden_view: "Ctrl+Alt+Cmd+O".into() }
+            Self { toggle_watch: "Ctrl+Alt+Cmd+P".into(), toggle_visible: "Ctrl+Alt+Cmd+H".into(), toggle_hidden_view: "Ctrl+Alt+Cmd+O".into(), toggle_listen: "Ctrl+Alt+Cmd+L".into() }
         } else {
-            Self { toggle_watch: "Ctrl+Alt+Shift+P".into(), toggle_visible: "Ctrl+Alt+Shift+H".into(), toggle_hidden_view: "Ctrl+Alt+Shift+O".into() }
+            Self { toggle_watch: "Ctrl+Alt+Shift+P".into(), toggle_visible: "Ctrl+Alt+Shift+H".into(), toggle_hidden_view: "Ctrl+Alt+Shift+O".into(), toggle_listen: "Ctrl+Alt+Shift+L".into() }
         }
     }
 }
@@ -293,6 +329,15 @@ impl Config {
                 *c = def;
             }
         }
+        let l = &mut self.listen;
+        if !crate::listen::MODELS.iter().any(|(m, _)| *m == l.model) {
+            l.model = Listen::default().model;
+        }
+        l.keep_seconds = l.keep_seconds.clamp(10, 3600);
+        if l.dark_phrases.iter().all(|p| p.trim().is_empty()) {
+            // There is always a way to go dark by voice.
+            l.dark_phrases = Listen::default().dark_phrases;
+        }
         if self.shots.format != "jpg" {
             self.shots.format = "png".into();
         }
@@ -338,6 +383,22 @@ impl Config {
         }
         for x in removed(&a.extra_secret_patterns, &b.extra_secret_patterns) {
             out.push(format!("drop secret pattern {x}"));
+        }
+        let (la, lb) = (&self.listen, &new.listen);
+        for (old, new, what) in [
+            (&la.dark_phrases, &lb.dark_phrases, "go-dark"),
+            (&la.ears_off_phrases, &lb.ears_off_phrases, "stop-listening"),
+            (&la.eyes_off_phrases, &lb.eyes_off_phrases, "stop-watching"),
+        ] {
+            for x in removed(old, new) {
+                out.push(format!("drop the {what} phrase \"{x}\""));
+            }
+        }
+        for x in lb.back_phrases.iter().filter(|x| !la.back_phrases.iter().any(|y| y.eq_ignore_ascii_case(x))) {
+            out.push(format!("add the come-back phrase \"{x}\""));
+        }
+        if lb.keep_seconds > la.keep_seconds {
+            out.push(format!("keep speech {}s instead of {}s", lb.keep_seconds, la.keep_seconds));
         }
         if self.shots.redact && !new.shots.redact {
             out.push("save screenshots without redaction".into());
