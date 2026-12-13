@@ -157,11 +157,45 @@ fn core(phrase: &[String]) -> Vec<String> {
 pub const DARK_AT: f32 = 0.72;
 pub const BACK_AT: f32 = 0.86;
 
+/// "portal" isn't a common word, so whisper often writes it as "porter", "portals" or
+/// "port all". Map those back before matching, and "i am" to "im".
+fn canon(words: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(words.len());
+    let mut i = 0;
+    while i < words.len() {
+        let (w, next) = (words[i].as_str(), words.get(i + 1).map(|s| s.as_str()));
+        if w == "port" && next.is_some_and(|n| ["all", "al", "el", "ol", "l"].contains(&n)) {
+            out.push("portal".into());
+            i += 2;
+            continue;
+        }
+        if w == "i" && next == Some("am") {
+            out.push("im".into());
+            i += 2;
+            continue;
+        }
+        let like_portal = w.len() >= 5 && w.starts_with("por") && lev(w, "portal") <= 2;
+        out.push(if like_portal { "portal".into() } else { w.to_string() });
+        i += 1;
+    }
+    out
+}
+
+fn words_of(text: &str) -> Vec<String> {
+    canon(normalize(text))
+}
+
+/// How close `text` came to a come-back phrase, 0..1.
+pub fn back_score(text: &str, l: &crate::config::Listen) -> f32 {
+    let words = words_of(text);
+    l.back_phrases.iter().map(|p| score(&words, &canon(normalize(p)))).fold(0.0, f32::max)
+}
+
 pub fn classify(text: &str, l: &crate::config::Listen) -> Option<Command> {
-    let words = normalize(text);
+    let words = words_of(text);
     let hit = |list: &[String]| {
         list.iter().any(|p| {
-            let p = normalize(p);
+            let p = canon(normalize(p));
             score(&words, &p) >= DARK_AT || score(&words, &core(&p)) >= DARK_AT
         })
     };
@@ -172,7 +206,7 @@ pub fn classify(text: &str, l: &crate::config::Listen) -> Option<Command> {
     if d.any() {
         return Some(Command::Dark(d));
     }
-    if l.back_phrases.iter().any(|p| score(&words, &normalize(p)) >= BACK_AT) {
+    if back_score(text, l) >= BACK_AT {
         return Some(Command::Back);
     }
     None
@@ -183,10 +217,13 @@ pub fn classify(text: &str, l: &crate::config::Listen) -> Option<Command> {
 /// Drop text from this long before a private phrase too, since it was likely said in the lead-up.
 const DROP_BEFORE: Duration = Duration::from_secs(15);
 
-pub fn go_dark(sh: &Shared, d: Dark) {
+/// Returns whether anything newly went dark.
+pub fn go_dark(sh: &Shared, d: Dark) -> bool {
     let ears = &sh.ears;
+    let changed;
     {
         let mut cur = ears.dark.lock().unwrap();
+        changed = (d.ears && !cur.ears) || (d.eyes && !cur.eyes);
         if !cur.eyes && d.eyes {
             ears.was_watching.store(sh.is_watching(), Ordering::Relaxed);
         }
@@ -203,8 +240,22 @@ pub fn go_dark(sh: &Shared, d: Dark) {
         sh.hidden.lock().unwrap().clear();
     }
     ears.new_speech.notify_all();
-    sh.push_input("private", "user went private".into(), None);
+    if changed {
+        sh.push_input("private", "user went private".into(), None);
+    }
     sh.repaint();
+    changed
+}
+
+/// Go dark and say so on screen (once, not for every repeat of the phrase).
+fn went_dark(sh: &Shared, d: Dark) {
+    if go_dark(sh, d) {
+        sh.toast(match (d.ears, d.eyes) {
+            (true, true) => "Gone dark: not watching, not listening",
+            (true, false) => "Not listening",
+            _ => "Not watching",
+        });
+    }
 }
 
 /// "Portal, I'm back": both come back on, and watching resumes if it was on before.
@@ -285,6 +336,7 @@ const FRAME: usize = RATE * 30 / 1000;
 const PRE_ROLL: usize = RATE * 3 / 10;
 const END_QUIET_MS: u32 = 600;
 const MAX_SEG: usize = RATE * 10;
+const OVERLAP: usize = RATE;
 
 impl Vad {
     /// Feed one frame; true while it (or the hangover after it) counts as speech.
@@ -337,10 +389,15 @@ impl Segmenter {
                     self.pre.pop_front();
                 }
             }
-            if vad.in_speech && (vad.quiet_ms >= END_QUIET_MS || self.seg.len() >= MAX_SEG) {
+            if vad.in_speech && vad.quiet_ms >= END_QUIET_MS {
                 vad.in_speech = false;
                 vad.quiet_ms = 0;
                 out.push(std::mem::take(&mut self.seg));
+            } else if self.seg.len() >= MAX_SEG {
+                // Still talking: cut here, but start the next piece with the last second so
+                // a phrase that straddles the cut is still heard whole.
+                let keep = self.seg[self.seg.len() - OVERLAP..].to_vec();
+                out.push(std::mem::replace(&mut self.seg, keep));
             }
         }
         self.carry = chunks.remainder().to_vec();
@@ -353,38 +410,103 @@ impl Segmenter {
     }
 }
 
+
+/// What the live pipeline heard: a finished piece of speech, or a private phrase caught
+/// while the piece was still being spoken.
+pub enum Heard {
+    Piece(String),
+    Dark(Dark, String),
+}
+
+/// How often to peek at the piece still being spoken, and how much of its end to read.
+const CHECK_EVERY: usize = RATE * 7 / 10;
+const CHECK_TAIL: usize = RATE * 3;
+
+/// Segmenter plus an early check, shared by the mic and `portal hear`. Pieces of speech
+/// end on a pause, which can take seconds while someone keeps talking (or never comes in
+/// a noisy room), so "go dark" is also looked for in the open piece every ~0.7 s.
+#[derive(Default)]
+pub struct Listener {
+    sg: Segmenter,
+    checked: usize,
+}
+
+impl Listener {
+    pub fn feed(&mut self, state: &mut whisper_rs::WhisperState, samples: Vec<f32>, l: &crate::config::Listen, dark: Dark) -> (Vec<Heard>, f32) {
+        let (segs, peak) = self.sg.push(samples);
+        let mut out = vec![];
+        for a in segs {
+            self.checked = 0;
+            if let Some(t) = transcribe(state, &a) {
+                out.push(Heard::Piece(t));
+            }
+        }
+        let open = self.sg.seg.len();
+        if !(dark.ears && dark.eyes) && open >= RATE && open >= self.checked + CHECK_EVERY {
+            self.checked = open;
+            if let Some(t) = transcribe(state, &self.sg.seg[open.saturating_sub(CHECK_TAIL)..]) {
+                if let Some(Command::Dark(d)) = classify(&t, l) {
+                    if (d.ears && !dark.ears) || (d.eyes && !dark.eyes) {
+                        // The open piece holds the phrase and its lead-up: drop it now.
+                        self.sg.seg.clear();
+                        self.checked = 0;
+                        out.push(Heard::Dark(d, t));
+                    }
+                }
+            }
+        }
+        (out, peak)
+    }
+
+    pub fn finish(&mut self, state: &mut whisper_rs::WhisperState) -> Option<String> {
+        self.sg.finish().and_then(|a| transcribe(state, &a))
+    }
+}
+
 /// Dev aid: `portal hear <model.bin> <16k mono wav>` runs a recording through the same
 /// segmenter, model and phrase rules as the mic, and prints what each piece would do.
 pub fn hear(model: &str, samples: Vec<f32>, cfg: &crate::config::Config) -> Result<(), String> {
     whisper_rs::install_logging_hooks();
     let ctx = whisper_rs::WhisperContext::new_with_params(model, whisper_rs::WhisperContextParameters::default()).map_err(|e| e.to_string())?;
     let mut state = ctx.create_state().map_err(|e| e.to_string())?;
-    let mut sg = Segmenter::default();
-    let (mut segs, _) = sg.push(samples);
-    segs.extend(sg.finish());
     let det = crate::privacy::Detector::new(&cfg.privacy);
+    let mut li = Listener::default();
     let mut dark = Dark::default();
-    for (i, a) in segs.iter().enumerate() {
-        let t0 = Instant::now();
-        let Some(text) = transcribe(&mut state, a) else {
-            println!("{i}: ({:.1}s, no speech)", a.len() as f32 / RATE as f32);
-            continue;
-        };
-        let cmd = classify(&text, &cfg.listen);
-        let action = match cmd {
-            Some(Command::Dark(d)) => {
+    let chunk = RATE * 60 / 1000;
+    let report = |at: f32, h: Heard, dark: &mut Dark| {
+        let action = match h {
+            Heard::Dark(d, t) => {
                 dark.ears |= d.ears;
                 dark.eyes |= d.eyes;
-                format!("GO DARK ears={} eyes={} (piece dropped)", d.ears, d.eyes)
+                format!("heard \"{t}\" mid-speech → GO DARK ears={} eyes={}", d.ears, d.eyes)
             }
-            Some(Command::Back) if dark.any() => {
-                dark = Dark::default();
-                "COME BACK".into()
+            Heard::Piece(t) => {
+                let a = match classify(&t, &cfg.listen) {
+                    Some(Command::Dark(d)) => {
+                        dark.ears |= d.ears;
+                        dark.eyes |= d.eyes;
+                        format!("GO DARK ears={} eyes={}", d.ears, d.eyes)
+                    }
+                    Some(Command::Back) if dark.any() => {
+                        *dark = Dark::default();
+                        "COME BACK".into()
+                    }
+                    _ if dark.ears => format!("dropped (dark; back score {:.2})", back_score(&t, &cfg.listen)),
+                    _ => format!("kept: {}", scrub_speech(&det, &t)),
+                };
+                format!("heard \"{t}\" → {a}")
             }
-            _ if dark.ears => "dropped (dark)".into(),
-            _ => format!("kept: {}", scrub_speech(&det, &text)),
         };
-        println!("{i}: ({:.1}s audio, {} ms) heard \"{text}\" → {action}", a.len() as f32 / RATE as f32, t0.elapsed().as_millis());
+        println!("{at:5.1}s  {action}");
+    };
+    for (i, c) in samples.chunks(chunk).enumerate() {
+        let (hs, _) = li.feed(&mut state, c.to_vec(), &cfg.listen, dark);
+        for h in hs {
+            report((i + 1) as f32 * 0.06, h, &mut dark);
+        }
+    }
+    if let Some(t) = li.finish(&mut state) {
+        report(samples.len() as f32 / RATE as f32, Heard::Piece(t), &mut dark);
     }
     Ok(())
 }
@@ -427,7 +549,7 @@ fn run(sh: &Shared, ctx: &whisper_rs::WhisperContext) -> Result<(), String> {
     stream.play().map_err(|e| format!("microphone: {e}"))?;
 
     let mut state = ctx.create_state().map_err(|e| format!("speech model: {e}"))?;
-    let mut segmenter = Segmenter::default();
+    let mut listener = Listener::default();
     let mut pending: Vec<f32> = vec![]; // 16 kHz
     let mut pos = 0.0f64; // resampler phase
     let mut last_src = 0.0f32;
@@ -453,12 +575,13 @@ fn run(sh: &Shared, ctx: &whisper_rs::WhisperContext) -> Result<(), String> {
         }
         let dark = sh.ears.dark();
         sh.ears.set_status(if dark.ears { "dark" } else { "listening" });
-        let (segs, peak) = segmenter.push(std::mem::take(&mut pending));
+        // Audio is never kept: it's transcribed and dropped inside feed.
+        let (heard, peak) = listener.feed(&mut state, std::mem::take(&mut pending), &sh.cfg().listen, dark);
         sh.ears.level.store((peak.min(1.0) * 100.0) as u32, Ordering::Relaxed);
-        for audio in segs {
-            // Audio is never kept: it's transcribed and dropped right here.
-            if let Some(text) = transcribe(&mut state, &audio) {
-                handle(sh, &text);
+        for h in heard {
+            match h {
+                Heard::Dark(d, _) => went_dark(sh, d),
+                Heard::Piece(text) => handle(sh, &text),
             }
         }
         sh.repaint();
@@ -475,6 +598,8 @@ fn transcribe(state: &mut whisper_rs::WhisperState, audio: &[f32]) -> Option<Str
     p.set_language(Some("en"));
     p.set_n_threads(std::thread::available_parallelism().map(|n| n.get().min(4) as i32).unwrap_or(2));
     p.set_no_context(true);
+    // Nudges the spelling of the wake word, which whisper otherwise often writes as "porter".
+    p.set_initial_prompt("Portal.");
     p.set_single_segment(true);
     p.set_no_timestamps(true);
     p.set_suppress_blank(true);
@@ -510,17 +635,15 @@ fn strip_noise(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A come-back attempt this close gets a "say it again" hint.
+const NEAR_BACK: f32 = 0.6;
+
 /// One piece of speech: private phrases first, then (if not dark) scrub and keep it.
 pub fn handle(sh: &Shared, text: &str) {
     let cfg = sh.cfg();
     match classify(text, &cfg.listen) {
         Some(Command::Dark(d)) => {
-            go_dark(sh, d);
-            sh.toast(match (d.ears, d.eyes) {
-                (true, true) => "Gone dark: not watching, not listening",
-                (true, false) => "Not listening",
-                _ => "Not watching",
-            });
+            went_dark(sh, d);
             return; // the phrase's own piece of speech is dropped too
         }
         Some(Command::Back) if sh.ears.dark().any() => {
@@ -529,6 +652,11 @@ pub fn handle(sh: &Shared, text: &str) {
             return;
         }
         _ => {}
+    }
+    if sh.ears.dark().any() && back_score(text, &cfg.listen) >= NEAR_BACK {
+        // Close but not sure enough: say so, so the user knows to try again.
+        let back = cfg.listen.back_phrases.first().cloned().unwrap_or_default();
+        sh.toast(format!("Still private. Didn't quite catch \"{back}\": say it again"));
     }
     if sh.ears.dark().ears {
         return; // dark: nothing is kept
@@ -691,6 +819,16 @@ mod tests {
         assert_eq!(classify("Portal, I'm back.", &l()), Some(Command::Back));
         assert_eq!(classify("I'm back.", &l()), None);
         assert_eq!(classify("Hold on, I'm back now", &l()), None);
+    }
+
+    #[test]
+    fn misheard_wake_word_still_counts() {
+        for s in ["Porter, I'm back.", "Portals, I'm back", "Port all, I'm back.", "Portal, I am back."] {
+            assert_eq!(classify(s, &l()), Some(Command::Back), "{s}");
+        }
+        assert!(back_score("Porter, I'm bad.", &l()) >= NEAR_BACK);
+        assert_eq!(classify("Report, I'm back", &l()), None);
+        assert_eq!(classify("The port is back up", &l()), None);
     }
 
     #[test]

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1
+
+- **"Go dark" works mid-sentence.** Portal used to wait until you paused before checking for the phrase, which could take several seconds while you kept talking. It now checks while you're still speaking and goes dark within about a second.
+- **"Portal, I'm back" is caught more often.** The speech model often writes "portal" as "porter", "portals" or "port all"; those count now. A bare "I'm back" still does nothing.
+- **A hint when it nearly heard you.** If you said something close to "portal, I'm back" but portal wasn't sure, it tells you to say it again instead of staying quiet.
+
 ## 0.7.0
 
 - **Portal can listen.** Turn Listen on with Ctrl+Option+Cmd+L or in Settings → Listen, and your agent can read what you said in the last few minutes. Speech becomes text on your Mac (a one-time 148 MB model download you approve); audio is never saved, and text is kept in memory only, with secrets scrubbed. Listening starts off every time portal opens, and only you can turn it on.
