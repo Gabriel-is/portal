@@ -1,7 +1,6 @@
 //! "Portal a window": lists the windows on the current desktop. Tick one or more to watch
 //! them directly (seen even when covered), or move the portal frame around one.
 
-use crate::capture::{BAR, EDGE};
 use crate::state::{Shared, Target};
 use crate::theme::Theme;
 use eframe::egui::{self, RichText, Stroke};
@@ -67,27 +66,24 @@ fn label(r: &Row) -> String {
 /// directly, so the part under the bar still reaches the agent.
 fn frame_it(ctx: &egui::Context, sh: &Shared, r: &Row) {
     *sh.framed.lock().unwrap() = Some((r.id, r.rect));
-    if place(ctx, r.rect) {
+    if place(ctx, sh, r.rect) {
         add(sh, r);
         sh.toast(format!("{} reaches the top of the screen: framed it and watching it directly too", r.app));
     }
 }
 
-/// Move the frame around a window rect. True when the title bar had to stay below the top of
-/// the display, so the frame doesn't cover the window's top strip.
-fn place(ctx: &egui::Context, rect: (f32, f32, f32, f32)) -> bool {
+/// Move the frame so its capture area covers a window rect. The title bar goes on top, below,
+/// or becomes a pill, whichever lets the frame reach the window's edges. True when it still
+/// couldn't reach the window's top strip (it's under the menu bar).
+fn place(ctx: &egui::Context, sh: &Shared, rect: (f32, f32, f32, f32)) -> bool {
     let (x, y, w, h) = rect;
-    let top = xcap::Monitor::from_point((x + w / 2.0) as i32, (y + h / 2.0) as i32)
-        .ok()
-        .and_then(|m| m.y().ok())
-        .map(|t| t as f32 + if cfg!(target_os = "macos") { 25.0 } else { 0.0 })
-        .unwrap_or(0.0);
-    let oy = (y - BAR).max(top);
-    let pos = egui::pos2(x - EDGE, oy);
-    let size = egui::vec2(w + 2.0 * EDGE, (y + h + EDGE) - oy);
-    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::OuterPosition(pos));
-    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::InnerSize(size));
-    oy > y - BAR
+    let cap = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+    let Some(work) = crate::place::work_area(cap.center()) else { return false };
+    let cfg = sh.cfg();
+    let (win, bar, clipped) = crate::place::window_for_cap(cap, work, cfg.frame.border_width + 4.0, &cfg.frame.bar);
+    bar.hold(sh);
+    crate::place::move_to(ctx, win);
+    clipped
 }
 
 static FOLLOW_AT: Mutex<Option<Instant>> = Mutex::new(None);
@@ -116,7 +112,7 @@ pub fn follow(ctx: &egui::Context, sh: &Shared) {
     let moved = [rect.0 - last.0, rect.1 - last.1, rect.2 - last.2, rect.3 - last.3].iter().any(|d| d.abs() > 0.5);
     if moved {
         *sh.framed.lock().unwrap() = Some((id, rect));
-        place(ctx, rect);
+        place(ctx, sh, rect);
     }
 }
 

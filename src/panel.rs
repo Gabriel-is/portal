@@ -394,7 +394,39 @@ impl Panel {
         });
 
         heading(ui, "Capture");
-        ui.add(egui::Slider::new(&mut c.capture.fps, 0.5..=10.0).text("captures per second").fixed_decimals(1));
+        ui.horizontal(|ui| {
+            ui.label("Capture:");
+            for (v, name) in [("activity", "when something happens"), ("continuous", "all the time"), ("click", "on each click")] {
+                ui.selectable_value(&mut c.capture.mode, v.to_string(), name);
+            }
+        });
+        match c.capture.mode.as_str() {
+            "activity" => {
+                ui.label(RichText::new("A frame when you click, type, scroll or switch apps in the frame, or it visibly changes; one cheap check a second otherwise (no OCR while idle).").color(t.text_weak));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Counts as activity:");
+                    for (k, name) in [("click", "clicks"), ("typing", "typing"), ("scroll", "scrolling"), ("app_switch", "app switches"), ("motion", "changes on screen")] {
+                        let mut on = c.capture.triggers.iter().any(|t| t == k);
+                        if ui.checkbox(&mut on, name).changed() {
+                            c.capture.triggers.retain(|t| t != k);
+                            if on {
+                                c.capture.triggers.push(k.to_string());
+                            }
+                        }
+                    }
+                });
+                let mut pct = c.capture.motion_threshold * 100.0;
+                if ui.add(egui::Slider::new(&mut pct, 0.5..=30.0).text("% of the frame that must change").fixed_decimals(1)).changed() {
+                    c.capture.motion_threshold = pct / 100.0;
+                }
+            }
+            "click" => {
+                ui.label(RichText::new("One frame a moment after each click in the frame, and when your agent asks.").color(t.text_weak));
+            }
+            _ => {
+                ui.add(egui::Slider::new(&mut c.capture.fps, 0.5..=10.0).text("captures per second").fixed_decimals(1));
+            }
+        }
         ui.add(egui::Slider::new(&mut c.capture.max_edge, 512..=2048).text("max image size (px)"));
         ui.add(egui::Slider::new(&mut c.capture.keep_seconds, 10..=600).text("keep frames (seconds, memory only)"));
         ui.checkbox(&mut c.capture.grayscale, "Grayscale (fewer bytes)");

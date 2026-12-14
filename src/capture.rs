@@ -20,16 +20,19 @@ pub fn spawn(shared: Arc<Shared>) {
     std::thread::Builder::new().name("hover".into()).spawn(move || hover(shared)).expect("spawn hover");
 }
 
-/// Watch the mouse so the frame's edges and title bar take clicks while the inside passes them through.
+/// Watch the mouse so the frame's edges and title bar (or pill) take clicks while the inside
+/// passes them through.
 fn hover(shared: Arc<Shared>) {
     loop {
         std::thread::sleep(Duration::from_millis(33));
         let ppp = shared.region.lock().unwrap().map(|r| r.ppp).unwrap_or(1.0);
         let Some((x, y, w, h)) = *shared.window_rect.lock().unwrap() else { continue };
+        let bar = *shared.bar_rect.lock().unwrap();
         let over = ocr::cursor_pos(ppp).is_some_and(|(cx, cy)| {
             let inside = cx >= x && cx < x + w && cy >= y && cy < y + h;
-            let interior = cx >= x + EDGE && cx < x + w - EDGE && cy >= y + BAR && cy < y + h - EDGE;
-            inside && !interior
+            let edge = cx < x + EDGE || cx >= x + w - EDGE || cy < y + EDGE / 2.0 || cy >= y + h - EDGE;
+            let on_bar = bar.is_some_and(|(bx, by, bw, bh)| cx >= bx && cx < bx + bw && cy >= by && cy < by + bh);
+            inside && (edge || on_bar)
         });
         if shared.over_chrome.swap(over, Ordering::Relaxed) != over {
             shared.repaint();
@@ -94,6 +97,7 @@ pub fn screen_access() -> bool {
 
 fn run(shared: Arc<Shared>) {
     let mut last_sweep: Option<Instant> = None;
+    let mut smart = Smart::default();
     loop {
         if last_sweep.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
             let c = shared.cfg();
@@ -106,27 +110,165 @@ fn run(shared: Arc<Shared>) {
         let tick = Instant::now();
         let cfg = shared.cfg();
         let region = *shared.region.lock().unwrap();
+        let continuous = cfg.capture.mode == "continuous";
         if shared.is_watching() {
             if !screen_access() {
                 set_error(&shared, "Screen Recording is off for portal, so frames come back blank. Turn it on in System Settings › Privacy & Security › Screen & System Audio Recording, then quit and reopen portal.".into());
             } else {
-                if let Some(region) = region {
-                    match grab(region) {
-                        Ok(img) => match process(&shared, region, img, None) {
-                            Ok(()) => *shared.last_error.lock().unwrap() = None,
-                            Err(e) => set_error(&shared, e),
-                        },
+                let (shot, others) = if continuous {
+                    let agent = shared.want_frame.swap(false, Ordering::Relaxed);
+                    (Some((if agent { "agent" } else { "tick" }, None)), true)
+                } else {
+                    smart.step(&shared, &cfg, region)
+                };
+                if let (Some((trigger, min_change)), Some(region)) = (shot, region) {
+                    smart.last_try = Some(Instant::now());
+                    match grab(region).and_then(|img| process(&shared, region, img, None, trigger, min_change)) {
+                        Ok(stored) => {
+                            *shared.last_error.lock().unwrap() = None;
+                            if stored {
+                                smart.last_capture = Some(Instant::now());
+                            }
+                        }
                         Err(e) => set_error(&shared, e),
                     }
                 }
-                watch_windows(&shared, &cfg);
-                crate::rex::watch(&shared, &cfg);
+                if others {
+                    watch_windows(&shared, &cfg);
+                    crate::rex::watch(&shared, &cfg);
+                }
             }
+            let idle = !continuous && smart.idle();
+            if shared.idle.swap(idle, Ordering::Relaxed) != idle {
+                shared.repaint();
+            }
+        } else {
+            smart = Smart::default();
         }
         prune(&shared, cfg.capture.keep_seconds, cfg.capture.max_frames);
         expire_overlay(&shared);
-        let interval = Duration::from_secs_f32(1.0 / cfg.capture.fps.max(0.2));
+        let interval = if continuous { Duration::from_secs_f32(1.0 / cfg.capture.fps.max(0.2)) } else { Duration::from_millis(100) };
         std::thread::sleep(interval.saturating_sub(tick.elapsed()));
+    }
+}
+
+/// Smart watching ("activity" and "click" modes): a cheap check every 100 ms of what the user
+/// did, a frame when something happens in the frame, and about one change check a second
+/// otherwise. A burst (typing, scrolling) keeps its first frame, one every 2 s while it
+/// lasts, and the settled frame after it.
+#[derive(Default)]
+struct Smart {
+    /// Last input in the frame, and the kinds seen in the current burst.
+    last_act: Option<Instant>,
+    burst: Vec<&'static str>,
+    last_capture: Option<Instant>,
+    /// Last time a frame was grabbed, kept or not (paces captures during a burst).
+    last_try: Option<Instant>,
+    last_check: Option<Instant>,
+    /// A click to capture once its result is on screen (click mode).
+    click_due: Option<Instant>,
+    /// The focused app last seen in the frame, for app_switch.
+    app: Option<String>,
+}
+
+impl Smart {
+    fn idle(&self) -> bool {
+        let quiet = |t: Option<Instant>| t.is_none_or(|t| t.elapsed() > Duration::from_secs(2));
+        quiet(self.last_act) && quiet(self.last_capture)
+    }
+
+    /// What to capture this tick, if anything: (trigger, minimum share of the frame that must
+    /// change). Also says whether to read watched windows and Rex panes this tick.
+    fn step(&mut self, shared: &Shared, cfg: &crate::config::Config, region: Option<Region>) -> (Option<(&'static str, Option<f32>)>, bool) {
+        let c = &cfg.capture;
+        let on = |t: &str| c.triggers.iter().any(|x| x == t);
+        let now = Instant::now();
+        let settle = Duration::from_millis(c.settle_ms as u64);
+        let agent = shared.want_frame.swap(false, Ordering::Relaxed);
+        let second = self.last_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+        if second {
+            self.last_check = Some(now);
+        }
+
+        // Input inside the frame. Clicks and scrolls count where the pointer is; typing counts
+        // when the pointer is in the frame or the focused window is.
+        let mut kinds: Vec<&'static str> = vec![];
+        if let Some(r) = region {
+            let seen: Vec<&'static str> = crate::activity::recent(0.15)
+                .into_iter()
+                .filter(|k| match *k {
+                    "input" => on("click") || on("typing") || on("scroll"),
+                    k => on(k),
+                })
+                .collect();
+            if !seen.is_empty() {
+                let inside = ocr::cursor_pos(r.ppp).is_some_and(|(x, y)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+                let focused_in = || {
+                    let wins = privacy::windows(&cfg.privacy, unit(&r));
+                    let m = Mapping { rx: r.x, ry: r.y, sx: 1.0, sy: 1.0, iw: r.w as u32, ih: r.h as u32 };
+                    privacy::visible(&wins, &m).into_iter().any(|(i, _)| wins[i].focused)
+                };
+                for k in seen {
+                    if inside || (k == "typing" && focused_in()) {
+                        kinds.push(k);
+                    }
+                }
+            }
+        }
+
+        if c.mode == "click" {
+            if kinds.iter().any(|k| *k == "click" || *k == "input") && self.click_due.is_none() {
+                // A beat after the click, so its result is on screen.
+                self.click_due = Some(now + Duration::from_millis(350));
+                self.last_act = Some(now);
+            }
+            if self.click_due.is_some_and(|t| now >= t) {
+                self.click_due = None;
+                return (Some(("click", None)), true);
+            }
+            return (agent.then_some(("agent", None)), second);
+        }
+
+        if let Some(k) = kinds.first().copied() {
+            let fresh = self.last_act.is_none_or(|t| t.elapsed() > settle);
+            for k in &kinds {
+                if !self.burst.contains(k) {
+                    self.burst.push(k);
+                }
+            }
+            self.last_act = Some(now);
+            if fresh || self.last_try.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                return (Some((k, None)), fresh);
+            }
+            return (agent.then_some(("agent", None)), false);
+        }
+        if !self.burst.is_empty() && self.last_act.is_some_and(|t| t.elapsed() >= settle) {
+            let what = std::mem::take(&mut self.burst).join(", ");
+            shared.push_input("activity", format!("{what} in the frame"), None);
+            return (Some(("settled", None)), true);
+        }
+        if agent {
+            return (Some(("agent", None)), true);
+        }
+        if !second {
+            return (None, false);
+        }
+        if on("app_switch") {
+            if let Some(r) = region {
+                let wins = privacy::windows(&cfg.privacy, unit(&r));
+                let m = Mapping { rx: r.x, ry: r.y, sx: 1.0, sy: 1.0, iw: r.w as u32, ih: r.h as u32 };
+                let app = privacy::visible(&wins, &m).into_iter().map(|(i, _)| &wins[i]).find(|w| w.focused).map(|w| if w.blocked { "(hidden)".to_string() } else { w.app.clone() });
+                if app.is_some() && app != self.app {
+                    let first = self.app.is_none();
+                    self.app = app.clone();
+                    if !first {
+                        shared.push_input("app_switch", format!("{} came to the front in the frame", app.unwrap_or_default()), None);
+                        return (Some(("app_switch", None)), true);
+                    }
+                }
+            }
+        }
+        (on("motion").then_some(("motion", Some(c.motion_threshold))), true)
     }
 }
 
@@ -152,7 +294,7 @@ fn watch_windows(shared: &Shared, cfg: &crate::config::Config) {
         let region = Region { x: x as f32 / u, y: y as f32 / u, w: ww as f32 / u, h: wh as f32 / u, ppp: u };
         match w.capture_image() {
             Ok(img) if img.width() > 1 && img.height() > 1 => {
-                if let Err(e) = process(shared, region, img, Some(t)) {
+                if let Err(e) = process(shared, region, img, Some(t), "window", None) {
                     eprintln!("portal: window {}: {e}", t.label);
                 }
             }
@@ -230,14 +372,24 @@ fn signature(img: &RgbaImage) -> Vec<u8> {
     DynamicImage::ImageRgba8(image::imageops::thumbnail(img, SIG_W, SIG_H)).to_luma8().into_raw()
 }
 
-fn process(shared: &Shared, region: Region, mut img: RgbaImage, target: Option<&Target>) -> Result<(), String> {
+/// Filter and store one capture. `min_change` (a share of the frame) is for idle motion
+/// checks; otherwise any visible change counts. Ok(true) when a frame was kept.
+fn process(shared: &Shared, region: Region, mut img: RgbaImage, target: Option<&Target>, trigger: &'static str, min_change: Option<f32>) -> Result<bool, String> {
     let cfg = shared.cfg();
     let sig = signature(&img);
     let source = target.map(|t| t.label.clone());
     if let Some(last) = shared.frames.lock().unwrap().iter().rev().find(|f| f.source == source) {
-        if !changed(&last.sig, &sig) {
-            return Ok(());
+        let keep = match min_change {
+            Some(share) => changed_share(&last.sig, &sig) >= share,
+            None => changed(&last.sig, &sig),
+        };
+        if !keep {
+            return Ok(false);
         }
+    }
+    if target.is_none() && flat(&sig) {
+        // Never send a blank picture; say why instead.
+        return Err("Nothing to see: the frame is one flat colour (an empty area, a locked or sleeping screen, or Screen Recording turned off)".into());
     }
 
     let original = img.clone();
@@ -337,11 +489,12 @@ fn process(shared: &Shared, region: Region, mut img: RgbaImage, target: Option<&
         hidden_windows,
         hidden_rules,
         source,
+        trigger,
     };
     let mut frames = shared.frames.lock().unwrap();
     frames.push_back(frame);
     shared.new_frame.notify_all();
-    Ok(())
+    Ok(true)
 }
 
 /// What redaction did to a frame: the scrubbed text (reading order), how many lines were
@@ -502,6 +655,20 @@ pub fn encode(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
     }
     .map_err(|e| format!("jpeg encode failed: {e}"))?;
     Ok(jpeg)
+}
+
+/// Share of the thumbnail's cells that visibly changed (0–1).
+fn changed_share(a: &[u8], b: &[u8]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 1.0;
+    }
+    a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 12).count() as f32 / a.len() as f32
+}
+
+/// One flat colour: nothing worth sending.
+fn flat(sig: &[u8]) -> bool {
+    let (lo, hi) = sig.iter().fold((255u8, 0u8), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    !sig.is_empty() && hi.saturating_sub(lo) <= 1
 }
 
 /// True when the thumbnails differ enough to count as a visible change.

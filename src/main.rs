@@ -1,6 +1,9 @@
 //! portal: frame part of your screen and let an AI agent watch it over MCP, filtered for privacy on your machine.
 
+mod activity;
 mod capture;
+mod hooks;
+mod place;
 mod config;
 mod hotkeys;
 mod listen;
@@ -193,6 +196,13 @@ fn parse_args() -> Args {
 
 fn main() -> eframe::Result {
     update::cleanup();
+    // Dev aid: PORTAL_EXIT_AFTER=seconds quits a test instance on its own.
+    if let Some(secs) = std::env::var("PORTAL_EXIT_AFTER").ok().and_then(|s| s.parse::<u64>().ok()) {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(secs));
+            std::process::exit(0);
+        });
+    }
     let args = parse_args();
     let mut cfg = config::Config::load();
     cfg.sanitize();
@@ -202,10 +212,14 @@ fn main() -> eframe::Result {
     update::spawn_daily(shared.clone());
     listen::spawn(shared.clone());
 
+    // Where the frame was last time on this monitor setup.
+    let mut vb = egui::ViewportBuilder::default().with_inner_size([900.0, 600.0]);
+    if let Some(r) = place::saved() {
+        vb = vb.with_position(r.min).with_inner_size(r.size());
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: vb
             .with_title("portal")
-            .with_inner_size([900.0, 600.0])
             .with_min_inner_size([220.0, 140.0])
             .with_decorations(false)
             .with_transparent(true)
@@ -245,7 +259,7 @@ fn main() -> eframe::Result {
                 shared.watching.store(false, Ordering::Relaxed);
             }
             let hotkeys = hotkeys::Hotkeys::new(&shared);
-            Ok(Box::new(App { shared, hotkeys, passthrough: None, panel, theme: None, hidden: false, glass: None, snip: None, selftest: (std::env::var("PORTAL_SELFTEST").as_deref() == Ok("minimize")).then(|| (std::time::Instant::now(), 0)), ui_frames: 0, was_minimized: false }))
+            Ok(Box::new(App { shared, hotkeys, passthrough: None, panel, theme: None, hidden: false, glass: None, snip: None, selftest: (std::env::var("PORTAL_SELFTEST").as_deref() == Ok("minimize")).then(|| (std::time::Instant::now(), 0)), ui_frames: 0, was_minimized: false, bar_known: false, placed: None, menu_open: false }))
         }),
     )
 }
@@ -266,6 +280,12 @@ struct App {
     ui_frames: u64,
     /// Whether the window was minimised last frame, to catch the restore.
     was_minimized: bool,
+    /// The title bar's position has been worked out for this window.
+    bar_known: bool,
+    /// The window's last rect and when it got there, to remember placement once it settles.
+    placed: Option<(Rect, std::time::Instant, bool)>,
+    /// The Place menu is open (so clicks reach it while watching).
+    menu_open: bool,
 }
 
 impl App {
@@ -421,9 +441,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.ui_frames += 1;
-        exclude_from_capture();
         let sh = self.shared.clone();
         let cfg = sh.cfg();
+        exclude_from_capture(cfg.frame.all_spaces);
         let mut t = theme::get(&cfg.ui.theme);
         let fs = &cfg.frame;
         let hexc = |s: &str, d: Color32| config::parse_hex(s).map(|[r, g, b]| Color32::from_rgb(r, g, b)).unwrap_or(d);
@@ -451,7 +471,7 @@ impl eframe::App for App {
         picker::follow(&ctx, &sh);
 
         // While watching, clicks pass through the inside; the bar and edges stay clickable.
-        let pass = (watching || quiet) && !sh.over_chrome.load(Ordering::Relaxed);
+        let pass = (watching || quiet) && !sh.over_chrome.load(Ordering::Relaxed) && !self.menu_open;
         if self.passthrough != Some(pass) {
             ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(pass));
             self.passthrough = Some(pass);
@@ -461,12 +481,51 @@ impl eframe::App for App {
         let _ = (frame, &mut self.glass);
 
         let full = ui.max_rect();
-        let cap = Rect::from_min_max(
-            Pos2::new(full.min.x + inset, full.min.y + BAR + 2.0),
-            Pos2::new(full.max.x - inset, full.max.y - inset),
-        );
-
         let (screen, native_ppp) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().native_pixels_per_point));
+        // The title bar sits on top, below the frame when the frame touches the top of the
+        // screen, or floats as a pill when it touches both, so the capture area reaches any edge.
+        let mut bar_pos = place::Bar::get(&sh);
+        if let Some(sr) = screen {
+            if let Some(work) = place::work_area(sr.center()) {
+                let next = if place::held() {
+                    bar_pos
+                } else if self.bar_known { place::next_bar(bar_pos, &fs.bar, sr, work) } else { place::first_bar(&fs.bar, sr, work) };
+                self.bar_known = true;
+                if next != bar_pos {
+                    next.set(&sh);
+                    bar_pos = next;
+                }
+            }
+            // Remember the placement once the frame has stayed put for a moment.
+            match self.placed {
+                Some((r, _, _)) if r == sr => {}
+                _ => self.placed = Some((sr, std::time::Instant::now(), false)),
+            }
+            if let Some((r, at, false)) = self.placed {
+                if at.elapsed() > Duration::from_millis(1500) {
+                    place::save(r);
+                    self.placed = Some((r, at, true));
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(1600));
+                }
+            }
+        }
+        let cap = place::cap_in(full, bar_pos, inset);
+        let pill = bar_pos == place::Bar::Pill;
+        // The bar, or the pill: folded small while watching unless the pointer is on it.
+        let over = sh.over_chrome.load(Ordering::Relaxed);
+        let folded = pill && (watching || quiet) && !over && pending.is_none() && self.panel.open.is_none();
+        let bar = match bar_pos {
+            place::Bar::Top => Rect::from_min_max(full.min, Pos2::new(full.max.x, full.min.y + BAR)),
+            place::Bar::Bottom => Rect::from_min_max(Pos2::new(full.min.x, full.max.y - BAR), full.max),
+            place::Bar::Pill => {
+                let w = if folded { 132.0 } else { (cap.width() - 16.0).min(620.0).max(160.0) };
+                Rect::from_min_size(Pos2::new(cap.max.x - 8.0 - w, cap.min.y + 8.0), Vec2::new(w, BAR))
+            }
+        };
+        if let Some(sr) = screen {
+            *sh.bar_rect.lock().unwrap() = Some((sr.min.x + bar.min.x - full.min.x, sr.min.y + bar.min.y - full.min.y, bar.width(), bar.height()));
+        }
         if let Some(sr) = screen {
             *sh.window_rect.lock().unwrap() = Some((sr.min.x, sr.min.y, sr.width(), sr.height()));
             *sh.region.lock().unwrap() = Some(Region {
@@ -506,7 +565,7 @@ impl eframe::App for App {
         };
 
         // Moving: drag the title bar (or anywhere inside while paused).
-        let drag_area = if watching { Rect::from_min_max(full.min, Pos2::new(full.max.x, full.min.y + BAR)) } else { full };
+        let drag_area = if watching { bar } else { full };
         let drag = ui.interact(drag_area, ui.scope_id().with("move"), Sense::click_and_drag());
         if drag.drag_started() {
             // Moving the frame by hand stops it following a framed window.
@@ -550,7 +609,20 @@ impl eframe::App for App {
         painter.rect_stroke(ring, 10.0, Stroke::new(border, accent), StrokeKind::Middle);
 
         // Title bar.
-        let bar = Rect::from_min_max(full.min, Pos2::new(full.max.x, full.min.y + BAR));
+        let caption = sh.overlay.lock().unwrap().caption.as_ref().map(|(t, _)| t.clone());
+        let err = sh.last_error.lock().unwrap().clone();
+        let toast = sh.toast.lock().unwrap().clone().filter(|(_, until)| *until > std::time::Instant::now()).map(|(m, _)| m);
+        let update = sh.update.lock().unwrap().clone();
+        'bar: {
+        if folded {
+            // The pill, folded: a light and one word; the full controls open under the pointer.
+            painter.rect_filled(bar, BAR / 2.0, t.popup.gamma_multiply(0.55));
+            painter.circle_filled(Pos2::new(bar.min.x + 16.0, bar.center().y), 4.5, if watching { t.watch } else { t.text_weak });
+            let idle = watching && sh.idle.load(Ordering::Relaxed);
+            let word = if !watching { "paused" } else if idle { "idle" } else { "watching" };
+            painter.text(Pos2::new(bar.min.x + 28.0, bar.center().y), Align2::LEFT_CENTER, format!("portal · {word}"), FontId::proportional(13.0), t.text_weak);
+            break 'bar;
+        }
         let bar_bg = if pending.is_some() {
             t.agent.gamma_multiply(0.45)
         } else {
@@ -663,35 +735,72 @@ impl eframe::App for App {
         let mut button = |ui: &mut egui::Ui, label: &str, w: f32, gap: f32| {
             x -= w;
             let r = Rect::from_min_size(Pos2::new(x, bar.min.y + 4.0), Vec2::new(w - 4.0 - gap, BAR - 8.0));
-            ui.put(r, egui::Button::new(egui::RichText::new(label).size(14.0)).corner_radius(8.0)).clicked()
+            ui.put(r, egui::Button::new(egui::RichText::new(label).size(14.0)).corner_radius(8.0))
         };
-        if button(ui, if watching { "Pause" } else { "Watch" }, 76.0, 0.0) {
+        if button(ui, if watching { "Pause" } else { "Watch" }, 76.0, 0.0).clicked() {
             sh.toggle_requested.store(true, Ordering::Relaxed);
         }
         let nw = sh.targets.lock().unwrap().len() + sh.rex_panes.lock().unwrap().len();
-        if button(ui, &if nw > 0 { format!("Windows ({nw})") } else { "Windows".into() }, if nw > 0 { 108.0 } else { 86.0 }, 0.0) {
+        if button(ui, &if nw > 0 { format!("Windows ({nw})") } else { "Windows".into() }, if nw > 0 { 108.0 } else { 86.0 }, 0.0).clicked() {
             let open = sh.picker_open.load(Ordering::Relaxed);
             sh.picker_open.store(!open, Ordering::Relaxed);
         }
-        if button(ui, "?", 30.0, 0.0) {
+        if button(ui, "?", 30.0, 0.0).clicked() {
             self.panel.open = if self.panel.open.is_some() { None } else { Some(panel::Tab::Guide) };
         }
-        if button(ui, "Settings", 80.0, 0.0) {
+        let place_btn = button(ui, "Place", 64.0, 0.0).on_hover_text("Snap the frame to half or a quarter of the screen, another display, or every Space");
+        let below = bar_pos == place::Bar::Bottom;
+        let menu = egui::Popup::menu(&place_btn)
+            .align(if below { egui::RectAlign::TOP_END } else { egui::RectAlign::BOTTOM_END })
+            .show(|ui| {
+                let here = screen.map(|r| r.center()).and_then(place::work_area);
+                for (k, name) in place::SNAPS {
+                    if ui.button(*name).clicked() {
+                        if let Some(work) = here {
+                            *sh.framed.lock().unwrap() = None;
+                            place::move_to(&ctx, place::snap(k, work));
+                        }
+                    }
+                }
+                if place::displays().len() > 1 && ui.button("Next display").clicked() {
+                    if let Some(to) = screen.and_then(place::next_display) {
+                        *sh.framed.lock().unwrap() = None;
+                        place::move_to(&ctx, to);
+                    }
+                }
+                ui.separator();
+                let mut c = sh.cfg();
+                let mut changed = false;
+                if cfg!(target_os = "macos") {
+                    changed |= ui.checkbox(&mut c.frame.all_spaces, "On every Space").changed();
+                }
+                ui.label(egui::RichText::new("Title bar").small());
+                ui.horizontal(|ui| {
+                    for (v, name) in [("auto", "Auto"), ("top", "Top"), ("bottom", "Below"), ("pill", "Pill")] {
+                        changed |= ui.selectable_value(&mut c.frame.bar, v.to_string(), name).changed();
+                    }
+                });
+                if changed {
+                    sh.apply_config(c);
+                    self.bar_known = false;
+                }
+            });
+        self.menu_open = menu.is_some();
+        if button(ui, "Settings", 80.0, 0.0).clicked() {
             self.panel.open = Some(panel::Tab::Settings);
         }
-        let update = sh.update.lock().unwrap().clone();
         if let update::Status::Available { version, .. } = &update {
-            if button(ui, &format!("Update {version}"), 110.0, 0.0) {
+            if button(ui, &format!("Update {version}"), 110.0, 0.0).clicked() {
                 update::install(sh.clone());
             }
         }
         let mut decide = None;
         if pending.is_some() {
             // Wide enough not to wrap, with a gap so Allow isn't hit by mistake.
-            if button(ui, "Deny", 72.0, 0.0) {
+            if button(ui, "Deny", 72.0, 0.0).clicked() {
                 decide = Some(false);
             }
-            if button(ui, "Allow", 78.0 + 18.0, 18.0) {
+            if button(ui, "Allow", 78.0 + 18.0, 18.0).clicked() {
                 decide = Some(true);
             }
         }
@@ -702,10 +811,7 @@ impl eframe::App for App {
             sh.decided.notify_all();
         }
 
-        let caption = sh.overlay.lock().unwrap().caption.as_ref().map(|(t, _)| t.clone());
-        let err = sh.last_error.lock().unwrap().clone();
         let tokens = sh.usage.lock().unwrap().total();
-        let toast = sh.toast.lock().unwrap().clone().filter(|(_, until)| *until > std::time::Instant::now()).map(|(m, _)| m);
         let dark = sh.ears.dark();
         let listening = sh.ears.on.load(Ordering::Relaxed);
         let ears_status = sh.ears.status();
@@ -729,7 +835,8 @@ impl eframe::App for App {
         } else if watching {
             let n = sh.hidden.lock().unwrap().len();
             let nw = sh.targets.lock().unwrap().len() + sh.rex_panes.lock().unwrap().len();
-            let mut base = if cfg.ui.token_meter { "watching".to_string() } else { format!("watching · ~{} tokens sent", human(tokens)) };
+            let word = if sh.idle.load(Ordering::Relaxed) { "watching · idle" } else { "watching" };
+            let mut base = if cfg.ui.token_meter { word.to_string() } else { format!("{word} · ~{} tokens sent", human(tokens)) };
             if listening {
                 base = if ears_status == "listening" { format!("{base} · listening") } else { format!("{base} · Listen: {ears_status}") };
             }
@@ -773,6 +880,7 @@ impl eframe::App for App {
             FontId::proportional(14.5),
             color,
         );
+        }
 
         if sh.snip_cancel.swap(false, Ordering::Relaxed) {
             self.snip = None;
@@ -972,7 +1080,10 @@ fn app_icon() -> egui::IconData {
 
 /// Keep portal's own windows (frame drawings, cards, picker) out of every capture, so
 /// the agent and screenshots see the screen, not portal. macOS: NSWindowSharingNone.
-fn exclude_from_capture() {
+/// Also puts portal's windows on every Space (macOS desktops) when the user asked.
+fn exclude_from_capture(all_spaces: bool) {
+    #[cfg(not(target_os = "macos"))]
+    let _ = all_spaces;
     #[cfg(target_os = "macos")]
     unsafe {
         use objc2::runtime::AnyObject;
@@ -996,6 +1107,13 @@ fn exclude_from_capture() {
             let w: *mut AnyObject = msg_send![wins, objectAtIndex: i];
             if !w.is_null() {
                 let _: () = msg_send![w, setSharingType: 0usize];
+                // NSWindowCollectionBehaviorCanJoinAllSpaces | FullScreenAuxiliary
+                const ALL: usize = 1 | (1 << 8);
+                let b: usize = msg_send![w, collectionBehavior];
+                let want = if all_spaces { b | ALL } else { b & !ALL };
+                if want != b {
+                    let _: () = msg_send![w, setCollectionBehavior: want];
+                }
             }
         }
     }

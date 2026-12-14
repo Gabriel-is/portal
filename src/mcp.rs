@@ -282,10 +282,12 @@ fn tools() -> Value {
         {"name": "next_input", "description": "For orchestrators: block until the user does something portal reports (a screenshot, a checklist tick), then return it with the machine and focused app. Pass since (the last id you saw) to not miss events between calls.",
          "inputSchema": {"type": "object", "properties": {
             "timeout_seconds": {"type": "number", "description": "Default 25, max 50 (stays under client timeouts). On timeout returns {events: [], next_since}; call again in a loop."},
-            "since": {"type": "integer", "description": "Return events after this id (use next_since from the last reply). Default: only new ones."}}},
+            "since": {"type": "integer", "description": "Return events after this id (use next_since from the last reply). Default: only new ones."},
+            "kinds": {"type": "array", "items": {"type": "string"}, "description": "Event kinds to return: screenshot, checklist, private, activity (a burst of clicks/typing/scrolling in the frame ended), app_switch, or \"*\". Default: everything except activity and app_switch."}}},
          "annotations": {"readOnlyHint": true}},
         {"name": "inputs", "description": "Recent user input events (screenshots, checklist ticks), oldest first.",
-         "inputSchema": {"type": "object", "properties": {"since": {"type": "integer", "description": "Default 0 (all kept, up to 200)."}}},
+         "inputSchema": {"type": "object", "properties": {"since": {"type": "integer", "description": "Default 0 (all kept, up to 200)."},
+            "kinds": {"type": "array", "items": {"type": "string"}, "description": "As for next_input."}}},
          "annotations": {"readOnlyHint": true}},
         {"name": "listen", "description": "What the user said in the last N seconds, as text (transcribed on their machine, secrets scrubbed), oldest first. Only works while the user has turned listening on; you can't turn it on.",
          "inputSchema": {"type": "object", "properties": {"seconds": {"type": "number", "description": "Default 60, max 3600 (only what portal still keeps)."}}},
@@ -449,6 +451,9 @@ fn describe(f: &Frame) -> String {
     if f.hidden_secrets + f.hidden_windows > 0 {
         s += &format!(" · privacy: {} secret line(s), {} window(s) blacked out{}", f.hidden_secrets, f.hidden_windows, rules(f));
     }
+    if !matches!(f.trigger, "tick" | "window" | "text") {
+        s += &format!(" · kept on {}", f.trigger);
+    }
     s
 }
 
@@ -584,6 +589,13 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
             }
             if shared.latest_id() == 0 {
                 shared.wait_for_frame_after(0, Duration::from_secs(3));
+            }
+            if name == "look" && cfg.capture.mode != "continuous" {
+                // Watching on activity: an agent asking is a trigger. A frame comes only if the
+                // screen changed since the last one, so don't wait long.
+                let last = shared.latest_id();
+                shared.want_frame.store(true, std::sync::atomic::Ordering::Relaxed);
+                shared.wait_for_frame_after(last, Duration::from_millis(400));
             }
             if let Some(e) = shared.last_error.lock().unwrap().clone() {
                 return fail(format!("capture is failing: {e}"));
@@ -772,6 +784,11 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 "windows_watched_directly": shared.targets.lock().unwrap().iter().map(|t| t.label.clone()).collect::<Vec<_>>(),
                 "rex_panes_read_as_text": shared.rex_panes.lock().unwrap().iter().map(|p| p.title.clone()).collect::<Vec<_>>(),
                 "following_framed_window": shared.framed.lock().unwrap().is_some(),
+                "capture_mode": cfg.capture.mode,
+                "title_bar": match crate::place::Bar::get(shared) { crate::place::Bar::Top => "top", crate::place::Bar::Bottom => "below the frame", crate::place::Bar::Pill => "pill" },
+                "capture_triggers": cfg.capture.triggers,
+                "idle": shared.is_watching() && shared.idle.load(std::sync::atomic::Ordering::Relaxed),
+                "event_hooks": cfg.hooks.len(),
                 "listening": shared.ears.on.load(std::sync::atomic::Ordering::Relaxed) && !dark.ears,
                 "private": dark.any(),
             }).to_string())])
@@ -908,7 +925,10 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
             let latest = q.back().map(|e| e.id).unwrap_or(0);
             let default_since = if name == "next_input" { latest } else { 0 };
             let since = args.get("since").and_then(Value::as_u64).unwrap_or(default_since);
-            let pick = |q: &std::collections::VecDeque<crate::state::InputEvent>| q.iter().filter(|e| e.id > since).cloned().collect::<Vec<_>>();
+            // Activity events are frequent: only callers that ask for them get them.
+            let kinds: Vec<String> = args.get("kinds").and_then(Value::as_array).map(|a| a.iter().filter_map(|k| k.as_str().map(String::from)).collect()).unwrap_or_default();
+            let wanted = |k: &str| if kinds.is_empty() { !matches!(k, "activity" | "app_switch") } else { kinds.iter().any(|x| x == k || x == "*") };
+            let pick = |q: &std::collections::VecDeque<crate::state::InputEvent>| q.iter().filter(|e| e.id > since && wanted(&e.kind)).cloned().collect::<Vec<_>>();
             let reply = |events: Vec<crate::state::InputEvent>| {
                 let next = events.last().map(|e| e.id).unwrap_or(since);
                 ok(vec![text(json!({"events": events, "next_since": next}).to_string())])

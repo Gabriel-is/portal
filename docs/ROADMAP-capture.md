@@ -209,6 +209,16 @@ Portal already spots secrets on screen. Let the user capture one into the macOS 
 - **Only the need-to-know** goes to the main session (a cross-session message or the bus), so the expensive session wakes only when it should.
 - **Later:** A/B-test the pre-reader model and thresholds.
 
+## Built in 0.8.0 (2026-12-13): wave 2, smart watching, placement, edge bar, event hooks
+
+Built on feat/0.8.0, stacked on feat/listen (0.7.x).
+- **1c smart watching.** `capture.mode` activity (default) / continuous / click; `capture.triggers` click, typing, scroll, motion, app_switch; `motion_threshold` (0.02 of the 48×32 signature cells) and `settle_ms` (600). Input comes from `CGEventSourceSecondsSinceLastEventType` (no event tap, no permission, no key contents); Windows uses `GetLastInputInfo` and can't tell clicks from keys ("input"). A 100 ms loop: clicks and scrolls count with the pointer in the frame, typing also when the focused window is in it. A burst keeps its first frame, one every 2 s, and the settled one; idle is a 1 s motion/app-switch check with no OCR. `look` is a trigger (waits ≤ 400 ms). Frames carry `trigger` ("kept on …"); flat one-colour frames are refused with a reason. "watching · idle" in the title bar; `status` has capture_mode, idle, title_bar, event_hooks.
+- **1b edge bar.** `frame.bar` auto/top/bottom/pill. Auto flips the bar below when the window touches the work area's top (NSScreen visibleFrame), to a pill inside the frame when it touches top and bottom; sticky (needs 2×BAR to flip back). The pill folds to "portal · watching" while watching unless hovered. Frame it picks the bar that reaches the window (`place::window_for_cap`).
+- **§2 placement.** Place menu: halves, quarters, centre, whole screen, next display, bar position, `frame.all_spaces` (canJoinAllSpaces + fullScreenAuxiliary). Placement saved per monitor setup in `placement.json` beside config.json.
+- **0b event hooks.** `hooks: [{on, run, url}]` fired from `push_input`: command gets the event JSON on stdin and `PORTAL_EVENT`, 30 s timeout, one at a time per hook; URLs localhost only. New `activity` (end of a burst) and `app_switch` events; `next_input`/`inputs` take `kinds` and leave those two out by default. Adding a hook, continuous mode, a new trigger or a lower threshold needs on-screen Allow.
+- Dev aid: `PORTAL_EXIT_AFTER=seconds` quits a test instance on its own.
+- Not yet: snap hotkeys, per-monitor choice beyond "next display", Windows virtual-desktop pinning, perceptual-hash dedupe (still the thumbnail diff), the cheap pre-reader itself (hooks are its input), live drag of the bar flip untested by eye.
+
 ## Built in 0.7.0 (2026-12-12): Listen, phase 1, plus privacy by voice
 
 Pulled ahead of wave 2 at Gabe's request. Built on feat/listen, stacked on feat/0.6.0.

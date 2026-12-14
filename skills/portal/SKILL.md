@@ -31,7 +31,7 @@ portal is an overlay window the user places over part of their screen. While it'
 | `show_checklist`, `update_checklist`, `checklist_status` | A floating checklist beside the frame, e.g. test steps. `manual`: the user ticks. `auto`: you tick pass/fail/skip/active as you watch; the user's own ticks win. |
 | `show_note`, `clear_overlay` | A short note in the same card; close everything. |
 | `annotate` | Boxes, arrows, circles, highlights, text, numbered steps and blur on a copy of the frame or a screenshot; saves `…_annotated.png` and returns the path. `show: true` flashes the boxes on screen. |
-| `next_input`, `inputs` | For orchestrators: block for (or list) what the user did: screenshots, checklist ticks, with machine and focused app. Keep passing `since` so nothing is missed. |
+| `next_input`, `inputs` | For orchestrators: block for (or list) what the user did: screenshots, checklist ticks, going private, with machine and focused app. Keep passing `since` so nothing is missed. Pass `kinds: ["activity", "app_switch"]` (or `["*"]`) to also hear when a burst of clicking, typing or scrolling in the frame ends and when another app comes to the front; they're left out by default because they're frequent. |
 | `recent_captures` | Paths of the user's latest screenshots, newest first. Paths only: open one with your own tools only if the user asks. |
 
 ## Dig deeper than pixels
@@ -67,6 +67,8 @@ Walk through these one at a time. Ask before each change, and show the setting y
    - `hotkeys.toggle_watch` / `hotkeys.toggle_visible` / `hotkeys.toggle_hidden_view`: strings like `"Ctrl+Alt+Cmd+P"`. Modifiers are Ctrl, Alt, Shift and Cmd (Super on Windows), plus one key. Empty disables the shortcut.
    - `frame.watch_color`, `frame.paused_color`, `frame.agent_color`: `"#RRGGBB"`.
    - `frame.border_width` (2–12), `frame.intensity` (0.6–1.0), `frame.effect` (`none`, `glow` or `pulse`), `frame.glass`.
+   - `frame.bar`: where the title bar goes. `auto` (default) puts it on top, moves it below the frame when the frame touches the top of the screen, and makes it a small floating pill (folded to "portal · watching" until the pointer reaches it) when the frame touches the top and bottom. So the capture area can reach every screen edge. `top`, `bottom` and `pill` force one. The title bar's **Place** menu snaps the frame to a half, a quarter, the centre, the whole screen or the next display; portal remembers the last placement for each monitor setup.
+   - `frame.all_spaces` (macOS): show the frame on every Space, not just the one it opened on.
    - `frame.when_paused`: `full` (default), `border` (a thin line) or `hidden`. In `border` and `hidden`, a paused frame lets clicks through and shows its title bar only when the pointer reaches it. Good for leaving portal framed around an app all day.
    - `ui.theme` (`dark` or `light`), `ui.check_updates`, `ui.token_meter` (the token count in the title bar).
    - `ui.hidden_view`: `count` (default: a small "● 3 hidden" by the watch light) or `outline` (testing mode: each hidden area outlined and labelled with the rule that hid it: `pattern`, `entropy`, `mixed-token`, `card`, `low-confidence`, `title-word`, `blocked-app`). Frame descriptions you get list the same rules.
@@ -78,7 +80,12 @@ Walk through these one at a time. Ask before each change, and show the setting y
    - `shots.redact` (on): hide secrets and blocked apps in screenshots too. Turning it off needs the user's OK.
    - `shots.region_hotkey`, `shots.region_path_hotkey`: same format as the other shortcuts.
    If the user says "look at my last screenshot", call `recent_captures` and read the newest path.
-6. **Capture.** `capture.fps` (default 4) and `capture.keep_seconds` (how far back `recent` can go, default 120). Frames are kept in memory only and never written to disk. Pausing drops them.
+6. **Capture.** Frames are kept in memory only and never written to disk; pausing drops them. `capture.keep_seconds` is how far back `recent` can go (default 120).
+   - `capture.mode`: `activity` (default) keeps a frame when the user clicks, types or scrolls in the frame, switches apps there, or the frame visibly changes, and does about one cheap check a second otherwise (no OCR, no encoding while nothing happens; the title bar says "watching · idle"). `continuous` captures every tick at `capture.fps` (default 4). `click` keeps one frame a moment after each click in the frame.
+   - `capture.triggers`: any of `click`, `typing`, `scroll`, `motion`, `app_switch`. `capture.motion_threshold`: the share of the frame that must change to count as motion (default 0.02). `capture.settle_ms`: after a burst, wait this long and keep the settled frame (default 600).
+   - `look` counts as a trigger, so you get the screen as it is now. Frame descriptions say what kept each frame ("kept on typing", "kept on settled", "kept on motion").
+   - Capturing more (continuous mode, a new trigger, a lower threshold) needs the user's OK.
+9. **Event hooks.** `hooks` runs a command or POSTs to a URL on this machine when something happens: `[{"on": ["screenshot", "activity"], "run": "~/bin/triage.sh", "url": ""}]`. Events: `screenshot`, `checklist`, `private`, `activity`, `app_switch`, or `*`. The command gets the event JSON on stdin and in `PORTAL_EVENT` (kind in `PORTAL_EVENT_KIND`); it's stopped after 30 s and never runs twice at once. URLs must be `http://127.0.0.1:…` or `http://localhost:…`. Events carry what `next_input` returns, never pixels or screen text. Use this for a cheap watcher (a small model or a script) that decides what's worth waking a main session for. Adding a hook needs the user's OK.
 7. **Local or other models.** portal works with any MCP client. Prefer `portal stdio` (it finds the user's port and token itself). HTTP clients connect to `http://127.0.0.1:7878/mcp` (later users get 7879 and up) with `Authorization: Bearer <output of portal token>`. Text-only models should use `format: "text"`.
 8. **Remote machines.** portal runs on the machine whose screen is shared. To reach it from an SSH session elsewhere, forward the port: `ssh -R 7878:127.0.0.1:7878 <host>`.
 

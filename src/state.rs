@@ -44,6 +44,9 @@ pub struct Frame {
     pub hidden_rules: Vec<(&'static str, usize)>,
     /// The window this frame came from when watching windows directly (window mode).
     pub source: Option<String>,
+    /// What made portal keep this frame: click, typing, scroll, motion, app_switch, settled,
+    /// agent (an agent asked) or tick (continuous mode).
+    pub trigger: &'static str,
 }
 
 pub struct Marker {
@@ -173,6 +176,14 @@ pub struct Shared {
     pub framed: Mutex<Option<(u32, (f32, f32, f32, f32))>>,
     /// Listening and privacy by voice.
     pub ears: crate::listen::Ears,
+    /// Where the title bar is: 0 top, 1 below the frame, 2 floating pill (crate::place::Bar).
+    pub bar: std::sync::atomic::AtomicU8,
+    /// The title bar (or pill) in screen points, so it takes clicks while watching.
+    pub bar_rect: Mutex<Option<(f32, f32, f32, f32)>>,
+    /// An agent asked for the screen: capture on the next check even while idle.
+    pub want_frame: AtomicBool,
+    /// Watching on activity and nothing is happening (the title bar says "idle").
+    pub idle: AtomicBool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -217,6 +228,10 @@ impl Shared {
             rex_panes: Mutex::new(Vec::new()),
             framed: Mutex::new(None),
             ears: Default::default(),
+            bar: Default::default(),
+            bar_rect: Mutex::new(None),
+            want_frame: AtomicBool::new(false),
+            idle: AtomicBool::new(false),
         }
     }
 
@@ -240,7 +255,9 @@ impl Shared {
         let mut q = self.inputs.lock().unwrap();
         let id = q.back().map(|e| e.id + 1).unwrap_or(1);
         let at_ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-        q.push_back(InputEvent { id, at_ms, kind: kind.into(), text, path, machine: machine().into(), app });
+        let e = InputEvent { id, at_ms, kind: kind.into(), text, path, machine: machine().into(), app };
+        crate::hooks::fire(&self.config.read().unwrap().hooks, &e);
+        q.push_back(e);
         while q.len() > 200 {
             q.pop_front();
         }

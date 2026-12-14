@@ -1,6 +1,6 @@
 [package]
 name = "portal"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 license = "MIT"
 description = "Frame part of your screen; AI agents watch it over MCP"
@@ -41,7 +41,7 @@ objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFData"] }
 whisper-rs = { version = "0.16.0", features = ["metal"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Foundation", "Foundation_Collections", "Globalization"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Foundation", "Foundation_Collections", "Globalization"] }
 
 [profile.release]
 opt-level = 3

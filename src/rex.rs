@@ -168,6 +168,7 @@ pub fn watch(shared: &Shared, cfg: &crate::config::Config) {
             hidden_windows: 0,
             hidden_rules: if hidden > 0 { vec![("text-scrub", hidden)] } else { vec![] },
             source,
+            trigger: "text",
         };
         shared.frames.lock().unwrap().push_back(frame);
         shared.new_frame.notify_all();

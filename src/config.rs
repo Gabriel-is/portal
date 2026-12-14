@@ -14,6 +14,32 @@ pub struct Config {
     pub frame: FrameStyle,
     pub shots: Shots,
     pub listen: Listen,
+    /// Commands to run or local URLs to POST to when something happens (a screenshot, a
+    /// checklist tick, going private, activity in the frame). Only the user's own machine.
+    pub hooks: Vec<Hook>,
+}
+
+/// One event hook. The event goes to the command as JSON on stdin (and in PORTAL_EVENT),
+/// or as a JSON POST to a URL on this machine (localhost only).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Hook {
+    /// Event kinds: screenshot, checklist, private, activity, app_switch, or "*" for all.
+    pub on: Vec<String>,
+    /// Shell command (sh -c on Mac, cmd /C on Windows). Empty for none.
+    pub run: String,
+    /// http://127.0.0.1:PORT/path or http://localhost:PORT/path. Empty for none.
+    pub url: String,
+}
+
+pub const HOOK_EVENTS: &[&str] = &["screenshot", "checklist", "private", "activity", "app_switch", "*"];
+
+/// True for a URL on this machine (hooks never send events off it).
+pub fn local_url(u: &str) -> bool {
+    let rest = u.strip_prefix("http://").unwrap_or("");
+    let host = rest.split(['/', '?']).next().unwrap_or("");
+    let host = host.rsplit_once(':').map(|(h, p)| if p.chars().all(|c| c.is_ascii_digit()) { h } else { host }).unwrap_or(host);
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
 }
 
 /// Listening (the mic, transcribed on this machine) and privacy by voice.
@@ -115,6 +141,11 @@ pub struct FrameStyle {
     /// the title bar shows when the pointer is over it) or "hidden" (nothing until the pointer
     /// reaches the title bar). Clicks pass through a paused frame's inside unless "full".
     pub when_paused: String,
+    /// Where the title bar goes: "auto" (top; below the frame when the frame touches the top
+    /// of the screen; a small floating pill when it touches both), "top", "bottom" or "pill".
+    pub bar: String,
+    /// Show the frame on every Space (macOS desktops), not just the one it was opened on.
+    pub all_spaces: bool,
 }
 
 impl Default for FrameStyle {
@@ -128,6 +159,8 @@ impl Default for FrameStyle {
             effect: "glow".into(),
             glass: true,
             when_paused: "full".into(),
+            bar: "auto".into(),
+            all_spaces: false,
         }
     }
 }
@@ -202,7 +235,20 @@ pub struct Capture {
     /// Frames older than this are dropped. Frames live in memory only, never on disk.
     pub keep_seconds: u32,
     pub max_frames: usize,
+    /// "activity" (default: capture when you click, type, scroll, switch apps or the frame
+    /// visibly changes; about one cheap check a second otherwise), "continuous" (every tick,
+    /// at `fps`) or "click" (one frame shortly after each click in the frame).
+    pub mode: String,
+    /// What counts as activity: click, typing, scroll, motion, app_switch.
+    pub triggers: Vec<String>,
+    /// Share of the frame that must change to count as motion while idle (0.005–0.5).
+    pub motion_threshold: f32,
+    /// After a burst of activity, wait this long for things to settle, then keep one frame.
+    pub settle_ms: u32,
 }
+
+pub const CAPTURE_MODES: &[&str] = &["activity", "continuous", "click"];
+pub const TRIGGERS: &[&str] = &["click", "typing", "scroll", "motion", "app_switch"];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -238,7 +284,18 @@ pub struct Tokens {
 
 impl Default for Capture {
     fn default() -> Self {
-        Self { fps: 4.0, max_edge: 1280, jpeg_quality: 75, grayscale: false, keep_seconds: 120, max_frames: 120 }
+        Self {
+            fps: 4.0,
+            max_edge: 1280,
+            jpeg_quality: 75,
+            grayscale: false,
+            keep_seconds: 120,
+            max_frames: 120,
+            mode: "activity".into(),
+            triggers: TRIGGERS.iter().map(|s| s.to_string()).collect(),
+            motion_threshold: 0.02,
+            settle_ms: 600,
+        }
     }
 }
 
@@ -307,6 +364,21 @@ impl Config {
         c.jpeg_quality = c.jpeg_quality.clamp(30, 95);
         c.keep_seconds = c.keep_seconds.clamp(5, 900);
         c.max_frames = c.max_frames.clamp(1, 600);
+        if !CAPTURE_MODES.contains(&c.mode.as_str()) {
+            c.mode = "activity".into();
+        }
+        c.triggers.retain(|t| TRIGGERS.contains(&t.as_str()));
+        c.triggers.dedup();
+        c.motion_threshold = if c.motion_threshold.is_finite() { c.motion_threshold.clamp(0.005, 0.5) } else { 0.02 };
+        c.settle_ms = c.settle_ms.clamp(150, 5000);
+        for h in &mut self.hooks {
+            h.on.retain(|e| HOOK_EVENTS.contains(&e.as_str()));
+            if !h.url.is_empty() && !local_url(&h.url) {
+                eprintln!("portal: hook URL {} ignored: hooks only send to this machine (http://127.0.0.1:PORT/...)", h.url);
+                h.url.clear();
+            }
+        }
+        self.hooks.retain(|h| !h.on.is_empty() && (!h.run.trim().is_empty() || !h.url.is_empty()));
         if !["accurate", "fast"].contains(&self.privacy.ocr_level.as_str()) {
             self.privacy.ocr_level = "accurate".into();
         }
@@ -322,7 +394,10 @@ impl Config {
         }
         let f = &mut self.frame;
         if !["full", "border", "hidden"].contains(&f.when_paused.as_str()) {
-            f.when_paused = d.when_paused;
+            f.when_paused = d.when_paused.clone();
+        }
+        if !["auto", "top", "bottom", "pill"].contains(&f.bar.as_str()) {
+            f.bar = d.bar.clone();
         }
         for (c, def) in [(&mut f.watch_color, d.watch_color), (&mut f.paused_color, d.paused_color), (&mut f.agent_color, d.agent_color)] {
             if parse_hex(c).is_none() {
@@ -406,6 +481,27 @@ impl Config {
         if new.capture.keep_seconds > self.capture.keep_seconds {
             out.push(format!("keep frames {}s instead of {}s", new.capture.keep_seconds, self.capture.keep_seconds));
         }
+        let (ca, cb) = (&self.capture, &new.capture);
+        if ca.mode != "continuous" && cb.mode == "continuous" {
+            out.push("capture continuously instead of on activity".into());
+        } else if ca.mode == "click" && cb.mode == "activity" {
+            out.push("capture on any activity, not only clicks".into());
+        }
+        for t in cb.triggers.iter().filter(|t| !ca.triggers.contains(t)) {
+            out.push(format!("also capture on {t}"));
+        }
+        if cb.motion_threshold < ca.motion_threshold {
+            out.push(format!("capture on smaller changes ({:.1}% of the frame instead of {:.1}%)", cb.motion_threshold * 100.0, ca.motion_threshold * 100.0));
+        }
+        for h in new.hooks.iter().filter(|h| !self.hooks.contains(h)) {
+            let what = h.on.join(", ");
+            if !h.run.trim().is_empty() {
+                out.push(format!("run `{}` on {what} events", h.run.trim()));
+            }
+            if !h.url.is_empty() {
+                out.push(format!("send {what} events to {}", h.url));
+            }
+        }
         let (ob, nb) = (self.tokens.session_budget, new.tokens.session_budget);
         if ob > 0 && (nb == 0 || nb > ob) {
             out.push(if nb == 0 { "remove the token budget".into() } else { format!("raise the token budget to {nb}") });
@@ -448,6 +544,27 @@ fn merge_value(a: &mut serde_json::Value, b: &serde_json::Value) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hook_urls_stay_local() {
+        for u in ["http://127.0.0.1:9000/e", "http://localhost/x", "http://[::1]:80"] {
+            assert!(super::local_url(u), "{u}");
+        }
+        for u in ["https://127.0.0.1/x", "http://example.com/x", "http://127.0.0.1.evil.com/x", "http://localhost@evil.com/", "ftp://localhost"] {
+            assert!(!super::local_url(u), "{u}");
+        }
+    }
+
+    #[test]
+    fn new_hooks_need_the_users_ok() {
+        let a = super::Config::default();
+        let mut b = a.clone();
+        b.hooks.push(super::Hook { on: vec!["screenshot".into()], run: "say hi".into(), url: String::new() });
+        assert!(a.loosening(&b).iter().any(|l| l.contains("say hi")));
+        let mut c = a.clone();
+        c.capture.mode = "continuous".into();
+        assert!(!a.loosening(&c).is_empty());
+    }
+
     #[test]
     fn default_hotkeys_parse() {
         let h = super::Hotkeys::default();

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0
+
+- **Portal works when something happens, not on a clock.** By default it now keeps a frame when you click, type or scroll in the frame, switch apps there, or the frame visibly changes, and otherwise does one cheap check a second with no text reading. The title bar says "watching · idle" while nothing is happening. Settings → Capture: when something happens, all the time, or on each click; pick what counts and how much must change. Your agent asking counts too.
+- **The frame reaches every screen edge.** Push the frame against the top of the screen and its title bar moves below it, so the capture area starts right at the top. Make it full height and the bar becomes a small floating pill that folds to "portal · watching" until your pointer reaches it.
+- **Place menu.** Snap the frame to a half, a quarter, the centre, the whole screen or the next display. Choose where the title bar goes, and on Mac whether portal shows on every Space.
+- **Portal remembers where you put it,** for each monitor setup.
+- **Event hooks.** Run a command or send to a local address when you take a screenshot, tick a checklist, go private, finish a burst of activity or switch apps. A small, cheap watcher can then decide what's worth waking your main agent for. Adding a hook needs your OK on screen; hooks only send to this computer.
+- **No blank frames.** A frame that's one flat colour is never sent; portal says why instead.
+
 ## 0.7.1
 
 - **"Go dark" works mid-sentence.** Portal used to wait until you paused before checking for the phrase, which could take several seconds while you kept talking. It now checks while you're still speaking and goes dark within about a second.
