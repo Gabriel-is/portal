@@ -148,8 +148,8 @@ Evidence: `lab/freefall/FINDING.md` (branch `lab/freefall`). Freefall's source w
   - The input itself is small: CGEvent clicks and typing take 1–2 days.
   - Accessibility targets (F4) take 4–6 days, and drawing gets them anyway.
   - The safety work is the real cost, 4–6 days: confirming risky actions, refusing blocked apps and password fields, an Esc kill switch, per-session opt-in, and logging every action.
-- It ends portal's "no click or type tool" promise, which the audit counted as a strength.
-- **Recommendation:** not now. If it's ever wanted, build F4 first and keep clicking a separate, opt-in tool.
+- Clicking was outside portal's original scope (watch, filter, point and draw), not ruled out. Adding it would change the security story the audit checked: today no tool can act on the user's apps, so the safety pieces above have to ship together with the input.
+- **Recommendation:** not now; annotation and speed first. When it's wanted, build F4 first and keep clicking a separate, opt-in tool.
 
 ## Also for Gabe (not wave 3): open source and launch
 
