@@ -1,6 +1,6 @@
 {
   "name": "portal",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Let Claude see a part of your screen you frame with an overlay, filtered for secrets and blocked apps on your machine.",
   "license": "AGPL-3.0-only",
   "mcpServers": {

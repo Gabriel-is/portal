@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2
+
+- **Now AGPL-3.0.** portal is open source under the GNU Affero GPL v3, and the README walks a newcomer through building it.
+- **Safer access token.** On Windows the token now comes from the OS's secure random source, like on macOS. An older token file that other users could read is locked down to you alone, and so is the settings file.
+- **Stricter connections.** The access token is checked in constant time, and oversized requests are refused rather than read into memory.
+- **Lighter while you type.** Watching re-checks which window is focused at most every 0.3 s instead of every 0.1 s. The check that blacks out password managers still runs fresh for every frame.
+
 ## 0.8.1
 
 - **Watching can't freeze silently.** If a macOS screen capture call gets stuck, portal now gives up on it after 4 seconds, says so in the title bar, and keeps going instead of freezing with no sign.
