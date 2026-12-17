@@ -24,7 +24,7 @@ You need:
 - macOS 12.3 or newer, or Windows 10/11
 
 ```sh
-git clone <this repo> && cd porthole
+git clone https://github.com/Gabriel-is/portal && cd portal
 cargo build --release
 scripts/bundle-macos.sh && open target/Portal.app       # macOS; on Windows run target/release/portal.exe
 scripts/dmg-macos.sh                                    # optional: target/Portal.dmg
