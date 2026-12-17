@@ -1,6 +1,25 @@
 # Wave 3 design (0.9): sent-to-AI log, hide overrides, draw mode, GIF/video
 
-**Status: awaiting Gabe's approval.** Nothing here is built yet. Written 2026-12-16 from roadmap sections 1e, 3, 4 and 4c. Answer the questions under each feature (a one-word answer is fine) and say "approved", and the next session builds it in the order below, one small bite at a time, with a version bump and a test round per bite.
+**Status: awaiting Gabe's approval** (each question now has a recommended answer, below). Nothing here is built yet. Written 2026-12-16 from roadmap sections 1e, 3, 4 and 4c. Answer the questions under each feature (a one-word answer is fine) and say "approved", and the next session builds it in the order below, one small bite at a time, with a version bump and a test round per bite.
+
+## Approve in two minutes
+
+Reply "approved as recommended", or give the numbers you want changed. The evidence for Q1, Q10 and Q12 is in `lab/record-cost/FINDING.md` (branch `lab/record-cost`; benchmarks run on stand-in frames).
+
+| Q | Recommendation | Why |
+|---|---|---|
+| Q1 | Off by default, keep 3 days or 200 MB | A frame is 28–110 KB as JPEG, so 200 MB holds about 2,000–7,000 frames, which is many hours at smart-watching rates |
+| Q2 | Skip the unredacted side-by-side view | Nothing unredacted ever touches disk. The log draws outlines where things were hidden instead |
+| Q3 | Log speech text too | Same choke point. The text is already scrubbed |
+| Q4 | Hash, not plain text | An allow-list of plain text would be a list of near-secrets on disk |
+| Q5 | Card numbers and blocked apps can never be allowed. Private keys can't either | They're the worst leaks, and a click by mistake shouldn't undo them |
+| Q6 | Overrides only work in testing mode | A stray click in normal mode can't reveal anything |
+| Q7 | Ctrl+Option+Cmd+D (Windows: Ctrl+Alt+Shift+D) | Matches the other hotkeys and is free |
+| Q8 | Marks stay until cleared, and the agent is told how many | "Look at this" only works if the marks persist |
+| Q9 | Yes: agent marks in a different colour, and you can delete them | It reuses `annotate show:true` |
+| Q10 | Yes, filtered frames, at whatever rate the filter manages | The lab shows the filter is the limit, not the encoder: 32 ms per 1280×800 frame (15–30 fps), but 377 ms per Retina full screen (2–3 fps). Only frames that change get OCR, so still screens record smoothly. Shrinking frames before OCR to go faster hid fewer secrets (4 lines instead of 6), so it's ruled out. Encode with the OS (VideoToolbox, Media Foundation): it takes 0.3–0.7 s for 10 s of frames and needs no bundled encoder |
+| Q11 | Only your hotkey and rules you've approved. An agent can ask, and you click to start | Recording is the most exposing thing portal does |
+| Q12 | 1 GB cap, plus a "recordings use X MB" line in Settings | 10 s of filtered H.264 is 27–46 KB and a GIF is about 74 KB, so 1 GB is plenty |
 
 Rules that apply to all four:
 - Anything that shows Claude more needs the user's own click on screen, or Allow when an agent asks through set_config. That's the same rule as today.
@@ -83,3 +102,18 @@ Overrides are listed in Settings → Privacy, each with a Remove button.
 - Q10. Is "video = filtered frames at 5–10 fps" OK for now, given it's privacy-safe but not smooth?
 - Q11. Should an agent be able to start a recording at all, or only rules you've approved and your own hotkey?
 - Q12. Is a 1 GB cap OK, with the Mini short on disk? Proposal: 1 GB, plus a "recordings use X MB" line in Settings.
+
+## Also for Gabe (not wave 3): open source and launch
+
+These came from the open-source audit (2026-12-16) and from a launch review. Nothing here has been decided or changed except where it says "done".
+
+| # | Question | Recommendation |
+|---|---|---|
+| G1 | **Create `Gabriel-is/porthole` as a private repo?** porthole has no git remote yet, so there are no PRs, no CI and no Releases. | Yes, private until launch. The update check in `src/update.rs` points at `Gabriel-is/portal`, so either name the repo that or change the constant at the same time. |
+| G2 | **Rewrite git history to fix the author identity?** All 57 commits use `<user>@<host>.local` (a local username and hostname), as a real name, "portal" or "porthole". | Yes, before the repo goes public: a one-time `git filter-repo --mailmap` to `Gabriel-is <211889516+Gabriel-is@users.noreply.github.com>`, and set that identity in this repo's git config. I didn't rewrite anything. |
+| G3 | **Rename "Portal" to "Porthole"?** The launch review's case: "Portal" belongs to Valve's game and Meta's device, is unsearchable, and is a trademark risk. "Porthole" is the repo name, distinctive, and fits the framed window. | Your call. If yes, check the trademark and domain first, and rename the app, the bundle ID and the MCP server name together in one release. |
+| G4 | **License model.** Your decision log says AGPL-3.0 for every personal project, so portal is now AGPL-3.0-only (done). The launch review suggests open core: the overlay, MCP and all redaction free, with paid conveniences. | Both work, since you hold all the copyright: AGPL for the public code, plus a commercial licence for paid tiers later if you want. **Never paywall redaction** (The launch review's point, and it's right). The sent-to-AI log should stay free too, because it's a safety feature, even though The launch review lists an audit log under Team. |
+| G5 | **Launch prep.** The launch review's list: a signed and notarized build, a 30-second demo GIF of a key being blacked out, MCP registry listings, Show HN framed on security, and never the same week as Scrub. | Notarizing needs the paid Developer ID, which is already waiting on you. The demo GIF can be made from stand-ins with `examples/leak_image.rs`. |
+| G6 | Default title rules for employer names. | Checked: the defaults are only Incognito, Private Browsing and InPrivate. Nothing names an employer. |
+
+Done in the audit: AGPL `LICENSE` and Cargo/plugin metadata. Every dependency licence is AGPL-compatible (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode, CDLA-Permissive). gitleaks found no real secrets in the history: the hits are fake test fixtures, and they're allow-listed in `.gitleaks.toml`. I also removed a local path from a test, made the README followable for a newcomer (requirements, the Screen Recording permission, Listen, licence), and enabled CI on `master`.
