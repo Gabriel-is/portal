@@ -564,7 +564,10 @@ mod tests {
         for u in ["http://127.0.0.1:9000/e", "http://localhost/x", "http://[::1]:80"] {
             assert!(super::local_url(u), "{u}");
         }
-        for u in ["https://127.0.0.1/x", "http://example.com/x", "http://127.0.0.1.evil.com/x", "http://localhost@evil.com/", "ftp://localhost"] {
+        for u in ["https://127.0.0.1/x", "http://example.com/x", "http://127.0.0.1.evil.com/x", "http://localhost@evil.com/", "ftp://localhost",
+            // Userinfo, fragment, backslash and port tricks that fool looser parsers.
+            "http://127.0.0.1@evil.com/", "http://localhost:80@evil.com/", "http://127.0.0.1#@evil.com/",
+            "http://127.0.0.1\\@evil.com/", "http://evil.com/?http://127.0.0.1", "http://0x7f000001/", "http://127.1/", "HTTP://evil.com"] {
             assert!(!super::local_url(u), "{u}");
         }
     }
