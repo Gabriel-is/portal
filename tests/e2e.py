@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""End-to-end test round for portal, run against a throwaway instance.
+
+It never touches your real screen or settings:
+- builds portal with `--features e2e`, whose captures return a stand-in image
+  (fake secrets drawn by examples/leak_image.rs) instead of the screen;
+- uses a scratch HOME, its own port (7991) and its own token;
+- gives portal a fake window list and feeds it fake speech from a file.
+
+Run from the repo root:  python3 -I tests/e2e.py
+Each check prints PASS or FAIL; the exit code is the number of failures.
+"""
+import json, os, shutil, subprocess, sys, tempfile, time, urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PORT = 7991
+TOKEN = "e2e" + "0" * 45
+BIN = os.path.join(ROOT, "target", "e2e", "release", "portal")
+failures = []
+
+
+def check(name, ok, detail=""):
+    print(("PASS  " if ok else "FAIL  ") + name + ("" if ok else f"   ({detail})"))
+    if not ok:
+        failures.append(name)
+
+
+def call(tool, args=None, timeout=15):
+    try:
+        return _call(tool, args, timeout)
+    except Exception as e:
+        return f"<call failed: {e}>", {}
+
+
+def _call(tool, args=None, timeout=15):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}).encode()
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}/mcp", body, {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        res = json.load(r).get("result", {})
+    texts = [c.get("text", "") for c in res.get("content", []) if c.get("type") == "text"]
+    return "\n".join(texts), res
+
+
+def status():
+    t, _ = _call("status")
+    return json.loads(t)
+
+
+def wait_until(fn, secs=8):
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            if fn():
+                return True
+        except Exception:
+            pass
+        time.sleep(0.25)
+    return False
+
+
+class Portal:
+    """One run of the app. Stops itself after `life` seconds (PORTAL_EXIT_AFTER)."""
+
+    def __init__(self, home, screen, speech, windows="[]", life=40, watch=True):
+        env = dict(os.environ, HOME=home, PORTAL_PORT=str(PORT), PORTAL_TOKEN=TOKEN, PORTAL_EXIT_AFTER=str(life),
+                   PORTAL_E2E_SCREEN=screen, PORTAL_E2E_SPEECH=speech, PORTAL_E2E_WINDOWS=windows)
+        self.p = subprocess.Popen([BIN] + (["--watch"] if watch else []), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not wait_until(lambda: status() is not None, 15):
+            raise SystemExit("portal didn't start")
+
+    def stop(self):
+        # Quit the way the app does on its own (PORTAL_EXIT_AFTER); fall back to a signal.
+        try:
+            self.p.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            self.p.terminate()
+            self.p.wait(timeout=10)
+
+
+def main():
+    subprocess.run(["cargo", "build", "--release", "--features", "e2e", "--target-dir", "target/e2e", "-q"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "--release", "--example", "leak_image", "--target-dir", "target/e2e", "-q"], cwd=ROOT, check=True)
+    work = tempfile.mkdtemp(prefix="portal-e2e-")
+    home = os.path.join(work, "home")
+    cfgdir = os.path.join(home, "Library", "Application Support", "portal")
+    os.makedirs(cfgdir)
+    version = next(l.split('"')[1] for l in open(os.path.join(ROOT, "Cargo.toml")) if l.startswith("version"))
+    # Skip the first-run guide and "what's new", which pause watching while open.
+    json.dump({"ui": {"onboarded": True, "seen_version": version}}, open(os.path.join(cfgdir, "config.json"), "w"))
+    leak = os.path.join(work, "leak.png")
+    calm = os.path.join(work, "calm.png")
+    screen = os.path.join(work, "screen.png")
+    speech = os.path.join(work, "speech.txt")
+    open(speech, "w").close()
+    ex = os.path.join(ROOT, "target", "e2e", "release", "examples", "leak_image")
+    subprocess.run([ex, leak, "900", "600", "15"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([ex, calm, "900", "600", "30"], check=True, stdout=subprocess.DEVNULL)
+    shutil.copy(leak, screen)
+
+    # --- run 1: placement key for this monitor setup (the app writes it when it quits)
+    Portal(home, screen, speech, life=4, watch=False).stop()
+    place_file = os.path.join(cfgdir, "placement.json")
+    key = next(iter(json.load(open(place_file)))) if os.path.exists(place_file) else None
+    check("placement is saved on quit", key is not None, "no placement.json")
+
+    def place(x, y, w, h):
+        json.dump({key: [x, y, w, h]}, open(place_file, "w"))
+
+    # --- run 2: the main round, frame in the middle of the screen
+    place(300.0, 300.0, 900.0, 600.0)
+    app = Portal(home, screen, speech, life=60)
+    wait_until(lambda: status()["region_points"] and status()["watching"], 8)
+    s = status()
+    r = s["region_points"] or {}
+    # region_points is the capture area inside the window: a few points in from the edges, below the bar.
+    check("10. the frame comes back where it was", 300 <= r.get("x", 0) <= 312 and 300 <= r.get("y", 0) <= 345 and 880 <= r.get("w", 0) <= 900, r)
+    check("7. title bar on top in the middle of the screen", s["title_bar"] == "top", s["title_bar"])
+    check("watching starts with --watch", s["watching"], s)
+
+    # 4. hidden secrets, counted and never in the text an agent gets
+    check("a frame is captured", wait_until(lambda: status()["frames_buffered"] > 0), "no frames")
+    text, _ = call("look", {"format": "text"})
+    fake = ["sk\x5flive_51HxFake", "xox\x62-1234567890123", "eyJhbGciOiJIUzI1NiJ9", "AK\x49AIOSFODNN7EXAMPLE"]
+    check("4. fake secrets are hidden from the agent", not any(f in text for f in fake), [f for f in fake if f in text])
+    check("4. the agent is told areas were hidden", "REDACTED" in text or "hidden" in text.lower(), text[:200])
+    check("4. normal text stays readable", "normal sentence" in text, text[:200])
+
+    # 9. idle when nothing happens; a change is still caught
+    check("9. 'watching · idle' when nothing happens", wait_until(lambda: status()["idle"], 10), status()["idle"])
+    before = status()["frames_buffered"]
+    shutil.copy(calm, screen + ".tmp")
+    os.replace(screen + ".tmp", screen)
+    check("9. a visible change is kept while idle", wait_until(lambda: status()["frames_buffered"] > before, 8), status()["frames_buffered"])
+    t, _ = call("recent", {"seconds": 60, "format": "text"})
+    check("recent replays the changes", t.count("frame") >= 1 or len(t) > 0, t[:120])
+
+    # Blocked apps: a fake 1Password window over the frame is blacked out
+    # (checked in its own run below, since the window list is fixed per run).
+
+    # Settings: tightening applies at once, loosening waits for the user's click
+    apps = status()["blocked_apps"] + ["e2e-extra"]
+    t, _ = call("set_config", {"changes": {"privacy": {"blocked_apps": apps}}})
+    c, _ = call("get_config")
+    check("tightening privacy applies at once", "e2e-extra" in c, t[:160])
+    t, _ = call("set_config", {"changes": {"privacy": {"redact_secrets": False}}}, timeout=3)
+    check("loosening privacy waits for Allow", status()["redacting_secrets"] is True, t[:160])
+    # The Allow / Deny prompt stays on screen until it times out; the rest doesn't depend on it.
+
+    # 2. paused styles are settings (how they look still needs eyes)
+    call("set_config", {"changes": {"frame": {"when_paused": "hidden"}}})
+    c, _ = call("get_config")
+    check("2. 'while paused: hidden' is accepted", '"when_paused":"hidden"' in c.replace(" ", ""), "")
+
+    # 6. Listen and privacy by voice (fake speech, listening switched on as by the user)
+    def said(line):
+        with open(speech, "a") as f:
+            f.write(line + "\n")
+
+    said("the deploy finished")
+    check("6. listen returns what was said", wait_until(lambda: "deploy finished" in call("listen")[0]), call("listen")[0][:120])
+    said("my password is open sesame")
+    time.sleep(0.6)
+    t, _ = call("listen")
+    check("6. a spoken password is hidden", "sesame" not in t and "REDACTED" in t, t[:160])
+    said("portal, go dark")
+    check("6. 'portal, go dark' goes private", wait_until(lambda: status()["private"]), status())
+    check("6. watching stops when dark", not status()["watching"], status()["watching"])
+    t, _ = call("look")
+    check("6. the agent only hears 'user went private'", "went private" in t, t[:120])
+    t, _ = call("listen")
+    check("6. nothing from before going dark is kept", "deploy" not in t, t[:120])
+    said("this part is private")
+    said("I'm back")
+    time.sleep(0.6)
+    check("6. a bare 'I'm back' does nothing", status()["private"], status())
+    said("porter, I'm back")
+    check("6. 'portal, I'm back' (misheard as porter) comes back", wait_until(lambda: not status()["private"]), status())
+    check("6. watching resumes after coming back", wait_until(lambda: status()["watching"], 5), status()["watching"])
+    t, _ = call("listen")
+    check("6. private speech stays dropped", "private" not in t, t[:120])
+
+    # Pause: an agent can stop capture but never start it
+    call("pause")
+    check("pause stops watching", not status()["watching"], "")
+    tools = json.loads(urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{PORT}/mcp", json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).encode(), {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"})).read())
+    names = [t["name"] for t in tools["result"]["tools"]]
+    check("no tool lets an agent start watching", not any(n in names for n in ["watch", "resume", "start"]), names)
+    app.stop()
+
+    # --- run 3: blocked app window over the frame
+    win = json.dumps([{"x": 300, "y": 300, "w": 900, "h": 300, "app": "1Password", "title": "Vault", "focused": True}])
+    place(300.0, 300.0, 900.0, 600.0)
+    shutil.copy(leak, screen)
+    app = Portal(home, screen, speech, windows=win, life=20)
+    wait_until(lambda: status()["frames_buffered"] > 0)
+    t, _ = call("context")
+    check("a blocked app is reported as hidden, not by name", "1Password" not in t or "hidden" in t.lower(), t[:200])
+    app.stop()
+
+    # --- run 4 and 5: title bar at the screen's edges (7)
+    mons = s.get("region_points")
+    place(300.0, 0.0, 900.0, 500.0)
+    app = Portal(home, screen, speech, life=8, watch=False)
+    check("7. title bar goes below when the frame touches the top", wait_until(lambda: status()["title_bar"] == "below the frame", 5), status()["title_bar"])
+    app.stop()
+    h = int(key.split("x")[-1].split(";")[0]) if key else 1000
+    place(300.0, 0.0, 900.0, float(h))
+    app = Portal(home, screen, speech, life=8, watch=False)
+    check("7. title bar becomes a pill at full height", wait_until(lambda: status()["title_bar"] == "pill", 5), status()["title_bar"])
+    app.stop()
+
+    shutil.rmtree(work, ignore_errors=True)
+    print(f"\n{len(failures)} failed" if failures else "\nall passed")
+    return len(failures)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

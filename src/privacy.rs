@@ -254,6 +254,14 @@ const SYSTEM_UI: &[&str] = &[
 
 /// All on-screen windows except ours, front to back. `unit` converts xcap's units to points.
 pub fn windows(p: &Privacy, unit: f32) -> Vec<Win> {
+    #[cfg(feature = "e2e")]
+    if let Some(mut v) = crate::e2e::windows() {
+        for w in &mut v {
+            w.blocked = p.blocked_apps.iter().any(|b| !b.is_empty() && w.app.to_lowercase().contains(&b.to_lowercase()))
+                || p.blocked_title_words.iter().any(|b| !b.is_empty() && w.title.to_lowercase().contains(&b.to_lowercase()));
+        }
+        return v;
+    }
     let me = std::process::id();
     let Ok(all) = xcap::Window::all() else { return vec![] };
     all.into_iter()

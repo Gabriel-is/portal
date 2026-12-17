@@ -7,6 +7,8 @@ mod place;
 mod config;
 mod hotkeys;
 mod listen;
+#[cfg(feature = "e2e")]
+mod e2e;
 mod mcp;
 mod ocr;
 mod panel;
@@ -211,6 +213,8 @@ fn main() -> eframe::Result {
     capture::spawn(shared.clone());
     update::spawn_daily(shared.clone());
     listen::spawn(shared.clone());
+    #[cfg(feature = "e2e")]
+    e2e::spawn(shared.clone());
 
     // Where the frame was last time on this monitor setup.
     let mut vb = egui::ViewportBuilder::default().with_inner_size([900.0, 600.0]);

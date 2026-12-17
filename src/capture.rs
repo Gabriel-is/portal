@@ -42,6 +42,10 @@ fn hover(shared: Arc<Shared>) {
 
 /// Whether Screen Recording is allowed, without prompting.
 pub fn has_screen_access() -> bool {
+    #[cfg(feature = "e2e")]
+    if std::env::var_os("PORTAL_E2E_SCREEN").is_some() {
+        return true;
+    }
     #[cfg(target_os = "macos")]
     {
         #[link(name = "CoreGraphics", kind = "framework")]
@@ -75,6 +79,10 @@ pub fn relaunch() -> ! {
 /// Whether the OS lets portal capture the screen. macOS returns blank frames (not an
 /// error) when Screen Recording isn't allowed, so ask it directly.
 pub fn screen_access() -> bool {
+    #[cfg(feature = "e2e")]
+    if std::env::var_os("PORTAL_E2E_SCREEN").is_some() {
+        return true;
+    }
     #[cfg(target_os = "macos")]
     {
         #[link(name = "CoreGraphics", kind = "framework")]
@@ -404,6 +412,10 @@ fn grab(r: Region) -> Result<RgbaImage, String> {
 }
 
 fn grab_now(r: Region) -> Result<RgbaImage, String> {
+    #[cfg(feature = "e2e")]
+    if let Some(img) = crate::e2e::screen() {
+        return img;
+    }
     let u = unit(&r);
     let cx = ((r.x + r.w / 2.0) * u) as i32;
     let cy = ((r.y + r.h / 2.0) * u) as i32;

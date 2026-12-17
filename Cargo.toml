@@ -27,6 +27,10 @@ getrandom = "0.4"
 whisper-rs = "0.16.0"
 cpal = "0.18.2"
 
+[features]
+# Test seams for tests/e2e.sh (fake screen, windows and speech). Never in release builds.
+e2e = []
+
 [build-dependencies]
 winresource = "0.1"
 
