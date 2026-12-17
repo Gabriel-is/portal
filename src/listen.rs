@@ -32,8 +32,63 @@ pub fn model_path(name: &str) -> PathBuf {
     crate::config::path().with_file_name("models").join(format!("ggml-{name}.bin"))
 }
 
+/// Published size and SHA-256 of each model (from the Hugging Face LFS pointers), so a
+/// truncated, corrupted or swapped file is never loaded.
+const CHECKSUMS: [(&str, u64, &str); 3] = [
+    ("tiny.en", 77_704_715, "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f"),
+    ("base.en", 147_964_211, "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"),
+    ("small.en", 487_614_201, "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d"),
+];
+
+fn checksum(name: &str) -> Option<(u64, &'static str)> {
+    CHECKSUMS.iter().find(|c| c.0 == name).map(|c| (c.1, c.2))
+}
+
 pub fn has_model(name: &str) -> bool {
-    std::fs::metadata(model_path(name)).is_ok_and(|m| m.len() > 10 << 20)
+    let size = std::fs::metadata(model_path(name)).map(|m| m.len()).unwrap_or(0);
+    checksum(name).is_some_and(|(want, _)| size == want)
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Marks a model file as checked, keyed by its size and modified time, so the hash is
+/// worked out once rather than at every start.
+fn stamp_path(p: &std::path::Path) -> PathBuf {
+    p.with_extension("bin.checked")
+}
+
+fn stamp_of(p: &std::path::Path) -> Option<String> {
+    let m = std::fs::metadata(p).ok()?;
+    let t = m.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+    Some(format!("{} {t}", m.len()))
+}
+
+/// Checks a model file against its published SHA-256 (once per file).
+pub fn verify_model(name: &str, p: &std::path::Path) -> Result<(), String> {
+    let (size, want) = checksum(name).ok_or("unknown model")?;
+    let stamp = stamp_of(p).ok_or("model file missing")?;
+    if std::fs::read_to_string(stamp_path(p)).is_ok_and(|s| s == stamp) {
+        return Ok(());
+    }
+    use sha2::Digest;
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).map_err(|e| e.to_string())?;
+    let (mut h, mut buf, mut n) = (sha2::Sha256::new(), vec![0u8; 1 << 20], 0u64);
+    loop {
+        let k = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if k == 0 {
+            break;
+        }
+        h.update(&buf[..k]);
+        n += k as u64;
+    }
+    if n != size || hex(&h.finalize()) != want {
+        return Err("the speech model file doesn't match its published checksum".into());
+    }
+    let _ = std::fs::write(stamp_path(p), stamp);
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -304,6 +359,16 @@ fn worker(sh: &Shared) {
             sh.ears.set_status("loading the speech model…");
             sh.repaint();
             let p = model_path(&cfg.model);
+            sh.ears.set_status("checking the speech model…");
+            if let Err(e) = verify_model(&cfg.model, &p) {
+                // Our own download, so it's safe to remove: Settings offers it again.
+                let _ = std::fs::remove_file(&p);
+                let _ = std::fs::remove_file(stamp_path(&p));
+                sh.ears.on.store(false, Ordering::Relaxed);
+                sh.toast(format!("Listen: {e}. It was removed; download it again in Settings → Listen."));
+                sh.repaint();
+                continue;
+            }
             match whisper_rs::WhisperContext::new_with_params(&p, whisper_rs::WhisperContextParameters::default()) {
                 Ok(c) => model = Some((cfg.model.clone(), c)),
                 Err(e) => {
@@ -767,21 +832,30 @@ fn download(sh: &Shared, name: &str) {
         let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
         let mut got = 0u64;
         let mut chunk = vec![0u8; 1 << 16];
+        use sha2::Digest;
+        let mut h = sha2::Sha256::new();
         loop {
             use std::io::{Read, Write};
             let n = r.read(&mut chunk).map_err(|e| e.to_string())?;
             if n == 0 {
                 break;
             }
+            h.update(&chunk[..n]);
             f.write_all(&chunk[..n]).map_err(|e| e.to_string())?;
             got += n as u64;
             sh.ears.set_status(&format!("downloading the {name} model… {}%", got * 100 / total.max(1)));
             sh.repaint();
         }
-        if got < 10 << 20 {
-            return Err("download was too small".into());
+        drop(f);
+        let (size, want) = checksum(name).ok_or("unknown model")?;
+        if got != size || hex(&h.finalize()) != want {
+            return Err("the file didn't match its published checksum, so it wasn't kept".into());
         }
-        std::fs::rename(&part, &dest).map_err(|e| e.to_string())
+        std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+        if let Some(st) = stamp_of(&dest) {
+            let _ = std::fs::write(stamp_path(&dest), st);
+        }
+        Ok(())
     })();
     match res {
         Ok(()) => sh.toast(format!("Speech model {name} ready")),
@@ -907,6 +981,31 @@ mod tests {
         let mut c = crate::config::Config::default();
         c.listen.dark_phrases.clear();
         assert!(!crate::config::Config::default().loosening(&c).is_empty());
+    }
+
+    #[test]
+    fn model_checksum_is_enforced() {
+        let dir = std::env::temp_dir().join(format!("portal-model-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("ggml-tiny.en.bin");
+        std::fs::write(&p, b"not a model").unwrap();
+        assert!(verify_model("tiny.en", &p).unwrap_err().contains("checksum"));
+        assert!(!stamp_path(&p).exists(), "a bad file is never marked as checked");
+        assert!(verify_model("nope", &p).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        for (name, _) in MODELS {
+            assert!(checksum(name).is_some(), "{name} has a checksum");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the real base.en model in the config folder"]
+    fn real_model_passes() {
+        let p = model_path("base.en");
+        let _ = std::fs::remove_file(stamp_path(&p));
+        verify_model("base.en", &p).unwrap();
+        assert!(stamp_path(&p).exists());
+        verify_model("base.en", &p).unwrap();
     }
 
     #[test]
