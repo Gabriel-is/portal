@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.5
+
+- **Marks on screen look like what the agent drew.** Arrows have heads, circles are ellipses, highlights, text and numbered steps show as themselves, and each mark keeps its own colour. Before, an arrow showed as a ring at its tip and a circle as a box, all in one colour.
+- **Marks draw themselves in.** Each mark fades in, strokes on over about half a second and fades out at the end, and several marks appear one after another. Portal only redraws quickly while a mark is moving.
+- **New `draw` tool.** An agent can put marks on your screen and keep talking, without saving a file. Agents are told to point things out early and often as they explain. `annotate show:true` takes `seconds` too.
+
 ## 0.8.4
 
 Fixes from the open-source audit:

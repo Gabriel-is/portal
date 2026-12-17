@@ -108,7 +108,7 @@ def main():
 
     # --- run 2: the main round, frame in the middle of the screen
     place(300.0, 300.0, 900.0, 600.0)
-    app = Portal(home, screen, speech, life=60)
+    app = Portal(home, screen, speech, life=75)
     wait_until(lambda: status()["region_points"] and status()["watching"], 8)
     s = status()
     r = s["region_points"] or {}
@@ -124,6 +124,21 @@ def main():
     check("4. fake secrets are hidden from the agent", not any(f in text for f in fake), [f for f in fake if f in text])
     check("4. the agent is told areas were hidden", "REDACTED" in text or "hidden" in text.lower(), text[:200])
     check("4. normal text stays readable", "normal sentence" in text, text[:200])
+
+    # Draw: marks go on screen at once and kinds are accepted; clear removes them
+    import time as _t
+    t0 = _t.time()
+    t, _ = call("draw", {"marks": [
+        {"type": "arrow", "x": 10, "y": 10, "x2": 200, "y2": 120, "text": "here", "color": "#30D158"},
+        {"type": "circle", "x": 50, "y": 50, "w": 80, "h": 40},
+        {"type": "number", "x": 300, "y": 60}, {"type": "highlight", "x": 20, "y": 200, "w": 300, "h": 24}], "seconds": 30})
+    took = _t.time() - t0
+    check("draw returns at once", "drawing 4 mark" in t and took < 1.0, f"{took:.2f}s {t[:80]}")
+    check("draw puts the marks on screen", status()["marks_on_screen"] >= 4, status()["marks_on_screen"])
+    t, _ = call("draw", {"marks": [{"type": "sparkle", "x": 1, "y": 1}]})
+    check("draw refuses unknown mark kinds", "unknown mark type" in t, t[:80])
+    call("clear_overlay")
+    check("clear_overlay removes the marks", status()["marks_on_screen"] == 0, status()["marks_on_screen"])
 
     # 9. idle when nothing happens; a change is still caught
     check("9. 'watching · idle' when nothing happens", wait_until(lambda: status()["idle"], 10), status()["idle"])

@@ -61,6 +61,7 @@ While watching, the frame is red and clicks pass through the inside to your apps
 | `save_frame` | save the current filtered frame to your screenshot folder |
 | `recent_captures` | paths of your latest screenshots |
 | `show_checklist`, `update_checklist`, `checklist_status`, `show_note`, `clear_overlay` | a floating card beside the frame: steps you tick, or the agent ticks as it watches |
+| `draw` | the agent draws arrows, boxes, circles, highlights and numbers on your screen as it explains |
 | `annotate` | the agent marks up a frame or screenshot and saves an annotated copy |
 | `next_input`, `inputs` | for an orchestrator agent: your screenshots and ticks as input events |
 

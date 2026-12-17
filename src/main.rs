@@ -995,28 +995,107 @@ impl eframe::App for App {
             }
         }
 
-        // Markers placed by the agent.
-        let markers: Vec<(Pos2, Vec2, String)> = sh
-            .overlay
-            .lock()
-            .unwrap()
-            .markers
-            .iter()
-            .map(|m| (Pos2::new(cap.min.x + m.fx * cap.width(), cap.min.y + m.fy * cap.height()), Vec2::new(m.fw * cap.width(), m.fh * cap.height()), m.label.clone()))
-            .collect();
-        for (p, size, label) in &markers {
-            if size.x > 0.0 && size.y > 0.0 {
-                painter.rect_stroke(Rect::from_min_size(*p, *size), 4.0, Stroke::new(3.0, t.agent), egui::StrokeKind::Outside);
-            } else {
-                painter.circle_stroke(*p, 16.0, Stroke::new(3.0, t.agent));
-                painter.circle_filled(*p, 3.0, t.agent);
+        // Marks placed by the agent (point, draw, annotate show:true): each kind drawn as
+        // annotate draws it, stroking in over ~0.45 s and fading out over the last 0.8 s.
+        let now = std::time::Instant::now();
+        let markers: Vec<state::Marker> = sh.overlay.lock().unwrap().markers.clone();
+        let mut animating = false;
+        let mut numbers = 0;
+        let at = |fx: f32, fy: f32| Pos2::new(cap.min.x + fx * cap.width(), cap.min.y + fy * cap.height());
+        for m in &markers {
+            if m.born > now {
+                animating = true;
+                continue;
             }
-            if !label.is_empty() {
-                let galley = painter.layout_no_wrap(label.clone(), FontId::proportional(14.0), Color32::BLACK);
-                let at = *p + Vec2::new(20.0, -10.0);
-                painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(4.0), 4.0, t.agent);
-                painter.galley(at, galley, Color32::BLACK);
+            let age: f32 = now.saturating_duration_since(m.born).as_secs_f32();
+            let left = m.until.saturating_duration_since(now).as_secs_f32();
+            let alpha = (age / 0.15).min(1.0) * (left / 0.8).min(1.0);
+            let p: f32 = 1.0 - (1.0 - (age / 0.45).min(1.0)).powi(3); // ease-out
+            if age < 0.45 || left < 0.8 {
+                animating = true;
             }
+            let base = m.color.map(|c| Color32::from_rgb(c[0], c[1], c[2])).unwrap_or(t.agent);
+            let col = base.gamma_multiply(alpha);
+            let stroke = Stroke::new(3.0, col);
+            let p0 = at(m.fx, m.fy);
+            let size = Vec2::new(m.fw * cap.width(), m.fh * cap.height());
+            let r = Rect::from_min_size(p0, size.max(Vec2::splat(1.0)));
+            let mut label_at = p0 + Vec2::new(20.0, -10.0);
+            match m.kind.as_str() {
+                "box" | "blur" => {
+                    // Trace the outline clockwise from the top-left corner.
+                    let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+                    let total = 2.0 * (r.width() + r.height());
+                    let mut remain = total * p;
+                    for w in pts.windows(2) {
+                        let len = (w[1] - w[0]).length();
+                        if remain <= 0.0 {
+                            break;
+                        }
+                        let k = (remain / len).min(1.0);
+                        painter.line_segment([w[0], w[0] + (w[1] - w[0]) * k], stroke);
+                        remain -= len;
+                    }
+                    if m.kind == "blur" {
+                        painter.rect_filled(r, 2.0, base.gamma_multiply(0.25 * alpha));
+                    }
+                    label_at = r.left_top() + Vec2::new(0.0, -22.0);
+                }
+                "circle" => {
+                    let c = r.center();
+                    let (rx, ry) = (r.width() / 2.0, r.height() / 2.0);
+                    let n = 64;
+                    let upto = ((n as f32) * p).ceil() as usize;
+                    let pts: Vec<Pos2> = (0..=upto.min(n)).map(|i| {
+                        let a = -std::f32::consts::FRAC_PI_2 + i as f32 / n as f32 * std::f32::consts::TAU;
+                        c + Vec2::new(rx * a.cos(), ry * a.sin())
+                    }).collect();
+                    painter.add(egui::Shape::line(pts, stroke));
+                    label_at = r.left_top() + Vec2::new(0.0, -22.0);
+                }
+                "arrow" => {
+                    let p1 = at(m.fx2, m.fy2);
+                    let tip = p0 + (p1 - p0) * p;
+                    painter.line_segment([p0, tip], stroke);
+                    if p > 0.6 {
+                        let dir = (p1 - p0).normalized();
+                        let n = Vec2::new(-dir.y, dir.x);
+                        let head = 14.0 * ((p - 0.6) / 0.4).min(1.0);
+                        painter.add(egui::Shape::convex_polygon(vec![tip, tip - dir * head + n * head * 0.55, tip - dir * head - n * head * 0.55], col, Stroke::NONE));
+                    }
+                    label_at = p0 + Vec2::new(-4.0, -24.0);
+                }
+                "highlight" => {
+                    let mut hr = r;
+                    hr.set_width(r.width() * p);
+                    painter.rect_filled(hr, 2.0, base.gamma_multiply(0.30 * alpha));
+                    label_at = r.left_top() + Vec2::new(0.0, -22.0);
+                }
+                "number" => {
+                    numbers += 1;
+                    let txt = if m.label.is_empty() { numbers.to_string() } else { m.label.clone() };
+                    let rad = 13.0 * (0.6 + 0.4 * p);
+                    painter.circle_filled(p0, rad, col);
+                    painter.text(p0, Align2::CENTER_CENTER, txt, FontId::proportional(14.0), Color32::WHITE.gamma_multiply(alpha));
+                    continue;
+                }
+                "text" => {
+                    label_at = p0;
+                }
+                _ => {
+                    // point: a ring that settles onto the spot.
+                    painter.circle_stroke(p0, 16.0 + 10.0 * (1.0 - p), stroke);
+                    painter.circle_filled(p0, 3.0, col);
+                }
+            }
+            if !m.label.is_empty() {
+                let galley = painter.layout_no_wrap(m.label.clone(), FontId::proportional(14.0), Color32::BLACK.gamma_multiply(alpha));
+                painter.rect_filled(Rect::from_min_size(label_at, galley.size()).expand(4.0), 4.0, col);
+                painter.galley(label_at, galley, Color32::BLACK.gamma_multiply(alpha));
+            }
+        }
+        if animating {
+            ctx.request_repaint_after(Duration::from_millis(16));
         }
 
         if caption.is_some() || !markers.is_empty() || seen || pending.is_some() || matches!(update, update::Status::Installing(_)) || toast.is_some() {

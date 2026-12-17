@@ -294,7 +294,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "seconds": {"type": "number", "description": "Hide after this long; default stays until closed."}}, "required": ["text"]}},
         {"name": "clear_overlay", "description": "Close the checklist/note card and remove markers.",
          "inputSchema": {"type": "object", "properties": {}}},
-        {"name": "annotate", "description": "Draw marks on a copy of the current frame or one of the user's screenshots and save it as a new file (the original is untouched). Coordinates are image pixels of that image (for the frame: the image look returned). show: true also draws boxes on screen for a few seconds (frame only). Returns the new path.",
+        {"name": "annotate", "description": "Draw marks on a copy of the current frame or one of the user's screenshots and save it as a new file (the original is untouched). Coordinates are image pixels of that image (for the frame: the image look returned). show: true also draws the marks on screen (frame only; seconds, default 10). Returns the new path.",
          "inputSchema": {"type": "object", "properties": {
             "source": {"type": "string", "description": "\"frame\" (default) or a path from recent_captures."},
             "marks": {"type": "array", "items": {"type": "object", "properties": {
@@ -303,7 +303,16 @@ fn tools() -> Value {
                 "x2": {"type": "number", "description": "arrow end"}, "y2": {"type": "number"},
                 "text": {"type": "string", "description": "label; for number, the digit (default its order)"},
                 "color": {"type": "string", "description": "#RRGGBB, default red"}}, "required": ["type", "x", "y"]}},
-            "show": {"type": "boolean"}}, "required": ["marks"]}},
+            "show": {"type": "boolean"}, "seconds": {"type": "number"}}, "required": ["marks"]}},
+        {"name": "draw", "description": "Draw marks on the user's screen right now, over the frame, and return at once (nothing is saved). Same marks as annotate, in the pixels of the image look returned. Marks stroke in and fade out. To point things out while you explain, call draw early and often with a few marks each, rather than one big annotate at the end. clear_overlay removes them.",
+         "inputSchema": {"type": "object", "properties": {
+            "marks": {"type": "array", "items": {"type": "object", "properties": {
+                "type": {"type": "string", "enum": ["box", "arrow", "circle", "highlight", "text", "number", "blur"]},
+                "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"},
+                "x2": {"type": "number", "description": "arrow end"}, "y2": {"type": "number"},
+                "text": {"type": "string", "description": "label; for number, the digit (default its order)"},
+                "color": {"type": "string", "description": "#RRGGBB, default red"}}, "required": ["type", "x", "y"]}},
+            "seconds": {"type": "number", "description": "How long they stay; default 8, max 600."}}, "required": ["marks"]}},
         {"name": "next_input", "description": "For orchestrators: block until the user does something portal reports (a screenshot, a checklist tick), then return it with the machine and focused app. Pass since (the last id you saw) to not miss events between calls.",
          "inputSchema": {"type": "object", "properties": {
             "timeout_seconds": {"type": "number", "description": "Default 25, max 50 (stays under client timeouts). On timeout returns {events: [], next_since}; call again in a loop."},
@@ -720,16 +729,35 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 return fail("no frame yet; call look first");
             };
             let secs = num(args, "seconds", 8.0, 600.0);
+            let now = Instant::now();
             shared.overlay.lock().unwrap().markers.push(Marker {
+                kind: "point".into(),
                 fx: (x / w as f64).clamp(0.0, 1.0) as f32,
                 fy: (y / h as f64).clamp(0.0, 1.0) as f32,
                 fw: 0.0,
                 fh: 0.0,
+                fx2: 0.0,
+                fy2: 0.0,
                 label: arg(args, "label", "").chars().take(80).collect(),
-                until: Instant::now() + Duration::from_secs_f64(secs),
+                color: None,
+                born: now,
+                until: now + Duration::from_secs_f64(secs),
             });
             shared.repaint();
             ok(vec![text("marked")])
+        }
+        "draw" => {
+            let marks = match args.get("marks").map(crate::annotate::parse) {
+                Some(Ok(m)) => m,
+                Some(Err(e)) => return fail(e),
+                None => return fail("marks is required"),
+            };
+            let Some((w, h)) = shared.frames.lock().unwrap().back().map(|f| (f.width, f.height)) else {
+                return fail("no frame yet; call look first");
+            };
+            let secs = num(args, "seconds", 8.0, 600.0);
+            show_marks(shared, &marks, w as f32, h as f32, secs);
+            ok(vec![text(format!("drawing {} mark(s) on the user's screen", marks.len()))])
         }
         "usage" => {
             if args.get("reset").and_then(Value::as_bool) == Some(true) {
@@ -806,6 +834,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 "hotkey": shared.watch_key(),
                 "region_points": region.map(|r| json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h, "scale": r.ppp})),
                 "frames_buffered": frames.len(),
+                "marks_on_screen": shared.overlay.lock().unwrap().markers.len(),
                 "buffer_kb": frames.iter().map(|f| f.jpeg.len()).sum::<usize>() / 1024,
                 "latest_frame": frames.back().map(|f| describe(f)),
                 "capture_error": shared.last_error.lock().unwrap().clone(),
@@ -926,20 +955,8 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 }
             };
             if source == "frame" && args.get("show").and_then(Value::as_bool).unwrap_or(false) {
-                let (w, h) = (img.width() as f32, img.height() as f32);
-                let until = Instant::now() + Duration::from_secs(10);
-                let mut ov = shared.overlay.lock().unwrap();
-                for m in &marks {
-                    let boxed = matches!(m.kind.as_str(), "box" | "circle" | "highlight" | "blur");
-                    let (px, py) = if m.kind == "arrow" { (m.x2, m.y2) } else { (m.x, m.y) };
-                    ov.markers.push(Marker {
-                        fx: (px / w).clamp(0.0, 1.0), fy: (py / h).clamp(0.0, 1.0),
-                        fw: if boxed { (m.w / w).clamp(0.0, 1.0) } else { 0.0 }, fh: if boxed { (m.h / h).clamp(0.0, 1.0) } else { 0.0 },
-                        label: m.text.clone(), until,
-                    });
-                }
-                drop(ov);
-                shared.repaint();
+                let secs = num(args, "seconds", 10.0, 600.0);
+                show_marks(shared, &marks, img.width() as f32, img.height() as f32, secs);
             }
             crate::annotate::render(&mut img, &marks);
             match crate::snip::save_as(&img, &cfg, "_annotated") {
@@ -1047,4 +1064,30 @@ mod http_tests {
         assert_eq!(read_capped(&mut "x".repeat(11).as_bytes(), 10), Err(413));
         assert_eq!(read_capped(&mut &[0xffu8, 0xfe][..], 10), Err(400));
     }
+}
+
+/// Put marks (in frame-image pixels of a w×h image) on the live overlay.
+fn show_marks(shared: &Shared, marks: &[crate::annotate::Mark], w: f32, h: f32, secs: f64) {
+    let now = Instant::now();
+    let until = now + Duration::from_secs_f64(secs);
+    let f = |v: f32, d: f32| (v / d).clamp(0.0, 1.0);
+    let mut ov = shared.overlay.lock().unwrap();
+    for (i, m) in marks.iter().enumerate() {
+        ov.markers.push(Marker {
+            kind: m.kind.clone(),
+            fx: f(m.x, w),
+            fy: f(m.y, h),
+            fw: f(m.w, w),
+            fh: f(m.h, h),
+            fx2: f(m.x2, w),
+            fy2: f(m.y2, h),
+            label: m.text.clone(),
+            color: Some([m.color[0], m.color[1], m.color[2]]),
+            // Stagger a little so several marks read as a sequence.
+            born: now + Duration::from_millis(i as u64 * 120),
+            until,
+        });
+    }
+    drop(ov);
+    shared.repaint();
 }

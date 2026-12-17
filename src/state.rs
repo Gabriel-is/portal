@@ -49,13 +49,22 @@ pub struct Frame {
     pub trigger: &'static str,
 }
 
+#[derive(Clone)]
 pub struct Marker {
+    /// point, box, circle, arrow, highlight, text, number or blur (as in annotate).
+    pub kind: String,
     pub fx: f32,
     pub fy: f32,
     /// Box size as a fraction of the frame; 0 means a point marker.
     pub fw: f32,
     pub fh: f32,
+    /// Arrow end, as a fraction of the frame.
+    pub fx2: f32,
+    pub fy2: f32,
     pub label: String,
+    pub color: Option<[u8; 3]>,
+    /// When it appeared, for the stroke-in and fade.
+    pub born: Instant,
     pub until: Instant,
 }
 
