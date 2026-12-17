@@ -9,4 +9,6 @@ paths = [
   '''src/privacy\.rs''',
   '''src/listen\.rs''',
   '''examples/leak_image\.rs''',
+  '''src/ocr\.rs''',
+  '''src/lab_wave3\.rs''',
 ]
