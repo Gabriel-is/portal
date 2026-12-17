@@ -334,6 +334,14 @@ impl Panel {
                 }
             });
         });
+        if on {
+            // Peak level of the last ~60 ms, square-rooted so normal speech fills about half.
+            let lv = ears.level.load(std::sync::atomic::Ordering::Relaxed).min(100) as f32 / 100.0;
+            ui.horizontal(|ui| {
+                ui.label("Mic");
+                ui.add(egui::ProgressBar::new(lv.sqrt()).desired_width(160.0).desired_height(8.0));
+            });
+        }
         egui::ComboBox::from_label("Speech model")
             .selected_text(format!("{} ({} MB)", c.listen.model, crate::listen::model_size_mb(&c.listen.model)))
             .show_ui(ui, |ui| {
