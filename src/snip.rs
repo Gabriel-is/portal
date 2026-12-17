@@ -148,7 +148,7 @@ impl Snip {
         let mut hidden = 0;
         if cfg.shots.redact && !self.raw {
             let unit = if cfg!(target_os = "macos") { 1.0 } else { self.scale };
-            let wins = privacy::windows(&cfg.privacy, unit);
+            let wins = privacy::windows_checked(&cfg.privacy, unit).map_err(|e| format!("not saved: {e}, so blocked apps can't be hidden"))?;
             let m = privacy::Mapping { rx: sel.min.x, ry: sel.min.y, sx: self.scale, sy: self.scale, iw: w, ih: h };
             hidden += privacy::mask_blocked(&mut img, &wins, &m);
             let cols: Vec<_> = wins.iter().filter_map(|w| m.rect(w)).collect();

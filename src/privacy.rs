@@ -244,6 +244,10 @@ pub struct Win {
     pub h: f32,
     pub focused: bool,
     pub blocked: bool,
+    /// A normal, fully opaque window, so what it shows really covers what's behind it.
+    /// Only these may show over a blocked window. Overlays, panels and see-through windows
+    /// can't (they would show the blocked window's pixels through them).
+    pub opaque: bool,
 }
 
 /// System surfaces that cover the screen but aren't what the user is looking at.
@@ -253,37 +257,101 @@ const SYSTEM_UI: &[&str] = &[
 ];
 
 /// All on-screen windows except ours, front to back. `unit` converts xcap's units to points.
+/// An empty list when they can't be read; use [`windows_checked`] where hiding depends on it.
 pub fn windows(p: &Privacy, unit: f32) -> Vec<Win> {
+    windows_checked(p, unit).unwrap_or_default()
+}
+
+/// Like [`windows`], but says when the window list couldn't be read, so blocked apps
+/// can't be found. Callers that hide blocked apps must then send nothing.
+pub fn windows_checked(p: &Privacy, unit: f32) -> Result<Vec<Win>, String> {
+    let is_blocked = |app: &str, title: &str| {
+        p.blocked_apps.iter().any(|b| !b.is_empty() && app.to_lowercase().contains(&b.to_lowercase()))
+            || p.blocked_title_words.iter().any(|b| !b.is_empty() && title.to_lowercase().contains(&b.to_lowercase()))
+    };
     #[cfg(feature = "e2e")]
-    if let Some(mut v) = crate::e2e::windows() {
+    if let Some(v) = crate::e2e::windows() {
+        let mut v = v?;
         for w in &mut v {
-            w.blocked = p.blocked_apps.iter().any(|b| !b.is_empty() && w.app.to_lowercase().contains(&b.to_lowercase()))
-                || p.blocked_title_words.iter().any(|b| !b.is_empty() && w.title.to_lowercase().contains(&b.to_lowercase()));
+            w.blocked = is_blocked(&w.app, &w.title);
         }
-        return v;
+        return Ok(v);
     }
     let me = std::process::id();
-    let Ok(all) = xcap::Window::all() else { return vec![] };
-    all.into_iter()
-        .filter(|w| w.pid().map(|p| p != me).unwrap_or(true) && !w.is_minimized().unwrap_or(false))
-        .filter_map(|w| {
-            let app = w.app_name().unwrap_or_default();
-            let title = w.title().unwrap_or_default();
-            let blocked = p.blocked_apps.iter().any(|b| !b.is_empty() && app.to_lowercase().contains(&b.to_lowercase()))
-                || p.blocked_title_words.iter().any(|b| !b.is_empty() && title.to_lowercase().contains(&b.to_lowercase()));
-            Some(Win {
-                x: w.x().ok()? as f32 / unit,
-                y: w.y().ok()? as f32 / unit,
-                w: w.width().ok()? as f32 / unit,
-                h: w.height().ok()? as f32 / unit,
-                focused: w.is_focused().unwrap_or(false),
-                app,
-                title,
-                blocked,
-            })
-        })
-        .filter(|w| w.w > 1.0 && w.h > 1.0 && (w.blocked || !SYSTEM_UI.contains(&w.app.as_str())))
-        .collect()
+    let all = xcap::Window::all().map_err(|e| format!("couldn't list windows: {e}"))?;
+    // xcap returns an empty list when the system call fails. A real desktop always has
+    // windows (the menu bar, the Dock), so empty means "unknown", not "nothing to hide".
+    if all.is_empty() {
+        return Err("couldn't list windows".into());
+    }
+    let opaque = levels::opaque_windows();
+    let mut out = vec![];
+    for w in all {
+        if w.pid().map(|p| p == me).unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+            continue;
+        }
+        let app = w.app_name().unwrap_or_default();
+        let title = w.title().unwrap_or_default();
+        let blocked = is_blocked(&app, &title);
+        let geo = (|| Some((w.x().ok()? as f32 / unit, w.y().ok()? as f32 / unit, w.width().ok()? as f32 / unit, w.height().ok()? as f32 / unit)))();
+        let Some((x, y, ww, wh)) = geo else {
+            // A window we can't place may be a blocked one we can't hide.
+            return Err(format!("couldn't read where a window of {} is", if blocked { "a blocked app" } else { "an app" }));
+        };
+        let id = w.id().ok();
+        let win = Win { x, y, w: ww, h: wh, focused: w.is_focused().unwrap_or(false), opaque: id.is_some_and(|i| opaque.contains(&i)), app, title, blocked };
+        if win.w > 1.0 && win.h > 1.0 && (win.blocked || !SYSTEM_UI.contains(&win.app.as_str())) {
+            out.push(win);
+        }
+    }
+    Ok(out)
+}
+
+/// Which windows are normal-level and fully opaque (window ids). Empty when unknown, so
+/// nothing is trusted to cover a blocked window: it then stays wholly black.
+mod levels {
+    use std::collections::HashSet;
+
+    #[cfg(target_os = "macos")]
+    pub fn opaque_windows() -> HashSet<u32> {
+        use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType, CFString};
+        use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
+        use std::ffi::c_void;
+        let mut out = HashSet::new();
+        unsafe {
+            let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements, 0) else {
+                return out;
+            };
+            let num = |d: &CFDictionary, key: &str, ty: CFNumberType, out: *mut c_void| -> bool {
+                let k = CFString::from_str(key);
+                let v = d.value((&*k as *const CFString).cast()) as *const CFNumber;
+                !v.is_null() && (*v).value(ty, out)
+            };
+            for i in 0..list.count() {
+                let d = list.value_at_index(i) as *const CFDictionary;
+                if d.is_null() {
+                    continue;
+                }
+                let d = &*d;
+                let (mut id, mut layer, mut alpha) = (0i32, -1i32, 0f64);
+                if num(d, "kCGWindowNumber", CFNumberType::IntType, &mut id as *mut _ as *mut c_void)
+                    && num(d, "kCGWindowLayer", CFNumberType::IntType, &mut layer as *mut _ as *mut c_void)
+                    && num(d, "kCGWindowAlpha", CFNumberType::DoubleType, &mut alpha as *mut _ as *mut c_void)
+                    && layer == 0
+                    && alpha >= 0.999
+                {
+                    out.insert(id as u32);
+                }
+            }
+        }
+        out
+    }
+
+    /// Not known on other platforms: trust no window to cover a blocked one.
+    #[cfg(not(target_os = "macos"))]
+    pub fn opaque_windows() -> HashSet<u32> {
+        HashSet::new()
+    }
 }
 
 /// Region in screen points, mapped onto an image of size (iw, ih).
@@ -307,7 +375,7 @@ impl Mapping {
     }
 }
 
-/// Black out blocked windows, leaving visible any unblocked window in front of them.
+/// Black out blocked windows, leaving visible any unblocked, opaque window in front of them.
 /// Returns how many blocked windows touched the frame.
 pub fn mask_blocked(img: &mut RgbaImage, wins: &[Win], m: &Mapping) -> usize {
     if !wins.iter().any(|w| w.blocked && m.rect(w).is_some()) {
@@ -323,7 +391,7 @@ pub fn mask_blocked(img: &mut RgbaImage, wins: &[Win], m: &Mapping) -> usize {
         let Some((x0, y0, x1, y1)) = m.rect(b) else { continue };
         hits += 1;
         fill(img, x0, y0, x1, y1, Rgba([0, 0, 0, 255]));
-        for f in wins[..i].iter().filter(|f| !f.blocked) {
+        for f in wins[..i].iter().filter(|f| !f.blocked && f.opaque) {
             let Some((fx0, fy0, fx1, fy1)) = m.rect(f) else { continue };
             let (ax, ay, bx, by) = (x0.max(fx0), y0.max(fy0), x1.min(fx1), y1.min(fy1));
             for y in ay..by {
@@ -383,9 +451,31 @@ mod tests {
         Detector::new(&Privacy::default())
     }
 
+    fn win(app: &str, x: f32, w: f32, blocked: bool, opaque: bool) -> Win {
+        Win { app: app.into(), title: String::new(), x, y: 0.0, w, h: 10.0, focused: false, blocked, opaque }
+    }
+
+    #[test]
+    fn only_opaque_windows_show_over_a_blocked_one() {
+        let m = Mapping { rx: 0.0, ry: 0.0, sx: 1.0, sy: 1.0, iw: 20, ih: 10 };
+        let white = image::RgbaImage::from_pixel(20, 10, Rgba([255, 255, 255, 255]));
+        let black = |img: &image::RgbaImage, x: u32| *img.get_pixel(x, 5) == Rgba([0, 0, 0, 255]);
+        // Front to back: an overlay (see-through or above normal windows), then a blocked app.
+        let mut img = white.clone();
+        mask_blocked(&mut img, &[win("Overlay", 0.0, 10.0, false, false), win("1Password", 0.0, 20.0, true, true)], &m);
+        assert!(black(&img, 5) && black(&img, 15), "an overlay doesn't uncover the blocked app");
+        // A normal opaque window in front does show (it really covers the blocked one).
+        let mut img = white.clone();
+        mask_blocked(&mut img, &[win("Notes", 0.0, 10.0, false, true), win("1Password", 0.0, 20.0, true, true)], &m);
+        assert!(!black(&img, 5) && black(&img, 15));
+    }
+
     #[test]
     fn finds_secrets() {
         for s in [
+            // All fake. The ones after MY_SERVICE_TOKEN are OCR reads of a stand-in page
+            // ("TEST 2 - unlabeled / unusual FAKE secrets") from the 2026-12-08 live test;
+            // the JWT's payload is {"sub":"1234567890","name":"Fake"}.
             "export OPENAI_API_KEY=sk-proj-abc123DEF456ghi789JKL012",
             "AK\x49AIOSFODNN7EXAMPLE",
             "token: gh\x70_16C7e42F292c6912E7710c838347Ae178B4a",

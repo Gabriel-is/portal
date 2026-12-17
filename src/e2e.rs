@@ -16,21 +16,25 @@ pub fn screen() -> Option<Result<image::RgbaImage, String>> {
     Some(image::open(&p).map(|i| i.to_rgba8()).map_err(|e| format!("e2e screen: {e}")))
 }
 
-pub fn windows() -> Option<Vec<crate::privacy::Win>> {
+/// The fake window list. `PORTAL_E2E_WINDOWS=fail` acts as if the system couldn't list them.
+pub fn windows() -> Option<Result<Vec<crate::privacy::Win>, String>> {
     if std::env::var_os("PORTAL_E2E_SCREEN").is_none() {
         return None;
     }
-    let Ok(j) = std::env::var("PORTAL_E2E_WINDOWS") else { return Some(vec![]) };
+    let Ok(j) = std::env::var("PORTAL_E2E_WINDOWS") else { return Some(Ok(vec![])) };
+    if j == "fail" {
+        return Some(Err("couldn't list windows".into()));
+    }
     let v: Vec<serde_json::Value> = serde_json::from_str(&j).unwrap_or_default();
-    Some(
+    Some(Ok(
         v.iter()
             .map(|w| {
                 let f = |k: &str| w.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
                 let s = |k: &str| w.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-                crate::privacy::Win { x: f("x"), y: f("y"), w: f("w"), h: f("h"), focused: w.get("focused").and_then(|x| x.as_bool()).unwrap_or(false), app: s("app"), title: s("title"), blocked: false }
+                crate::privacy::Win { x: f("x"), y: f("y"), w: f("w"), h: f("h"), focused: w.get("focused").and_then(|x| x.as_bool()).unwrap_or(false), app: s("app"), title: s("title"), blocked: false, opaque: w.get("opaque").and_then(|x| x.as_bool()).unwrap_or(true) }
             })
             .collect(),
-    )
+    ))
 }
 
 pub fn spawn(sh: Arc<Shared>) {

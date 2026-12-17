@@ -197,6 +197,14 @@ def main():
     check("a blocked app is reported as hidden, not by name", "1Password" not in t or "hidden" in t.lower(), t[:200])
     app.stop()
 
+    # --- run 3b: the window list can't be read, so nothing may be sent
+    app = Portal(home, screen, speech, windows="fail", life=12)
+    time.sleep(4)
+    check("no window list: no frame is kept", status()["frames_buffered"] == 0, status()["frames_buffered"])
+    t, _ = call("look", {"format": "text"})
+    check("no window list: the agent is told why and sees nothing", "blocked apps can't be hidden" in t and "sk_live" not in t, t[:200])
+    app.stop()
+
     # --- run 4 and 5: title bar at the screen's edges (7)
     mons = s.get("region_points")
     place(300.0, 0.0, 900.0, 500.0)

@@ -456,8 +456,9 @@ fn process(shared: &Shared, region: Region, mut img: RgbaImage, target: Option<&
     }
 
     let original = img.clone();
-    // 1. Black out blocked apps.
-    let wins = privacy::windows(&cfg.privacy, unit(&region));
+    // 1. Black out blocked apps. Without a window list a blocked app can't be found, so
+    // send nothing rather than a frame that might show one.
+    let wins = privacy::windows_checked(&cfg.privacy, unit(&region)).map_err(|e| format!("Not sent: {e}, so blocked apps can't be hidden"))?;
     let m = Mapping {
         rx: region.x,
         ry: region.y,
