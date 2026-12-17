@@ -292,7 +292,9 @@ fn watch_windows(shared: &Shared, cfg: &crate::config::Config) {
         let u = if cfg!(target_os = "macos") { 1.0 } else { w.current_monitor().and_then(|m| m.scale_factor()).unwrap_or(1.0) };
         let (Ok(x), Ok(y), Ok(ww), Ok(wh)) = (w.x(), w.y(), w.width(), w.height()) else { continue };
         let region = Region { x: x as f32 / u, y: y as f32 / u, w: ww as f32 / u, h: wh as f32 / u, ppp: u };
-        match w.capture_image() {
+        static SLOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let w2 = w.clone();
+        match with_deadline(&SLOT, move || w2.capture_image().map_err(|e| e.to_string())) {
             Ok(img) if img.width() > 1 && img.height() > 1 => {
                 if let Err(e) = process(shared, region, img, Some(t), "window", None) {
                     eprintln!("portal: window {}: {e}", t.label);
@@ -352,7 +354,37 @@ pub fn unit(r: &Region) -> f32 {
     if cfg!(target_os = "macos") { 1.0 } else { r.ppp }
 }
 
+/// How long one OS capture call may take before portal calls it stuck.
+const CAPTURE_DEADLINE: Duration = Duration::from_secs(4);
+
+/// Runs one OS capture call on its own thread with a deadline. A macOS capture call once
+/// hung for good inside SLWindowListCreateImage, which froze the whole capture loop with
+/// no sign of it. Now the loop carries on and says so; while a call is still stuck, new
+/// ones are skipped instead of piling up threads. `slot` is per call site.
+fn with_deadline<T: Send + 'static>(slot: &'static std::sync::atomic::AtomicBool, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    const STUCK: &str = "Screen capture is stuck inside a macOS call. portal keeps trying; if this stays, quit and reopen portal.";
+    if slot.swap(true, Ordering::AcqRel) {
+        return Err(STUCK.into());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("capture-call".into()).spawn(move || {
+        let r = f();
+        slot.store(false, Ordering::Release);
+        let _ = tx.send(r);
+    });
+    if let Err(e) = spawned {
+        slot.store(false, Ordering::Release);
+        return Err(format!("couldn't start a capture: {e}"));
+    }
+    rx.recv_timeout(CAPTURE_DEADLINE).unwrap_or_else(|_| Err(STUCK.into()))
+}
+
 fn grab(r: Region) -> Result<RgbaImage, String> {
+    static SLOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    with_deadline(&SLOT, move || grab_now(r))
+}
+
+fn grab_now(r: Region) -> Result<RgbaImage, String> {
     let u = unit(&r);
     let cx = ((r.x + r.w / 2.0) * u) as i32;
     let cy = ((r.y + r.h / 2.0) * u) as i32;
@@ -754,5 +786,32 @@ mod hidden_tests {
         let r = super::hidden_areas(&a, &b);
         assert_eq!(r.len(), 2, "{r:?}");
         assert!(super::hidden_areas(&a, &a).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn a_stuck_capture_doesnt_freeze_the_loop() {
+        static SLOT: AtomicBool = AtomicBool::new(false);
+        assert_eq!(with_deadline(&SLOT, || Ok(7)), Ok(7));
+        let t = Instant::now();
+        // A call that never returns in time: the caller gets an error after the deadline...
+        let r = with_deadline(&SLOT, || {
+            std::thread::sleep(CAPTURE_DEADLINE + Duration::from_secs(2));
+            Ok(1)
+        });
+        assert!(r.unwrap_err().contains("stuck"));
+        assert!(t.elapsed() < CAPTURE_DEADLINE + Duration::from_secs(1));
+        // ...and while it's still stuck, the next call is skipped at once, not queued.
+        let t = Instant::now();
+        assert!(with_deadline(&SLOT, || Ok(2)).unwrap_err().contains("stuck"));
+        assert!(t.elapsed() < Duration::from_millis(100));
+        // Once the stuck call returns, capture works again.
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(with_deadline(&SLOT, || Ok(3)), Ok(3));
     }
 }
