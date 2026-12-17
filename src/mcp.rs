@@ -788,6 +788,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
         "pause" => {
             shared.watching.store(false, Ordering::Relaxed);
             shared.frames.lock().unwrap().clear();
+            crate::ocr::forget();
             shared.repaint();
             ok(vec![text("Paused; buffered frames dropped.")])
         }

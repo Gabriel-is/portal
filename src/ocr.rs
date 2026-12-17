@@ -54,34 +54,76 @@ pub fn recognize(img: &image::RgbaImage, accurate: bool) -> Result<Vec<Line>, St
     // frames in overlapping tiles; a line up to STRIDE wide always fits whole in one tile.
     const TILE: u32 = 1024;
     const STRIDE: u32 = 512;
+    const ROW_OVERLAP: u32 = 256;
     let (w, h) = (img.width(), img.height());
     if w <= 1600 && h <= 1600 {
         return imp::recognize(img, accurate);
     }
-    let starts = |len: u32| -> Vec<u32> {
+    // Horizontally, a line up to STRIDE wide must fit whole in one tile. Vertically a line
+    // is only as tall as its text, so rows of tiles need just ROW_OVERLAP in common; the old
+    // STRIDE-spaced rows read most of the frame twice.
+    let starts = |len: u32, stride: u32| -> Vec<u32> {
         if len <= TILE {
             return vec![0];
         }
-        let mut v: Vec<u32> = (0..).map(|i| i * STRIDE).take_while(|&x| x + TILE < len).collect();
+        let mut v: Vec<u32> = (0..).map(|i| i * stride).take_while(|&x| x + TILE < len).collect();
         v.push(len - TILE);
         v
     };
+    let tiles: Vec<(u32, u32)> = starts(h, TILE - ROW_OVERLAP).iter().flat_map(|&y| starts(w, STRIDE).into_iter().map(move |x| (x, y))).collect();
     let mut out: Vec<Line> = vec![];
-    for &y in &starts(h) {
-        for &x in &starts(w) {
-            let tile = image::imageops::crop_imm(img, x, y, TILE.min(w - x), TILE.min(h - y)).to_image();
-            for mut l in imp::recognize(&tile, accurate)? {
-                l.x += x as f32;
-                l.y += y as f32;
-                for wd in &mut l.words {
-                    wd.x0 += x as f32;
-                    wd.x1 += x as f32;
-                }
-                out.push(l);
+    let mut cache = TILE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let prev = cache.iter().position(|c| c.accurate == accurate && c.img.dimensions() == img.dimensions() && c.tiles.len() == tiles.len());
+    let prev = prev.map(|i| cache.remove(i));
+    let mut fresh: Vec<Vec<Line>> = Vec::with_capacity(tiles.len());
+    for (i, &(x, y)) in tiles.iter().enumerate() {
+        let (tw, th) = (TILE.min(w - x), TILE.min(h - y));
+        // A tile whose pixels are byte-for-byte what OCR read last time gives the same
+        // lines, so reuse them. Anything changed is read again.
+        let lines = match &prev {
+            Some(p) if same_pixels(&p.img, img, x, y, tw, th) => p.tiles[i].clone(),
+            _ => imp::recognize(&image::imageops::crop_imm(img, x, y, tw, th).to_image(), accurate)?,
+        };
+        for mut l in lines.iter().cloned() {
+            l.x += x as f32;
+            l.y += y as f32;
+            for wd in &mut l.words {
+                wd.x0 += x as f32;
+                wd.x1 += x as f32;
             }
+            out.push(l);
         }
+        fresh.push(lines);
     }
+    cache.insert(0, TileCache { accurate, img: img.clone(), tiles: fresh });
+    cache.truncate(CACHED_FRAMES);
     Ok(dedupe(out))
+}
+
+/// OCR results of recent big frames, per tile, so unchanged tiles aren't read again. A few
+/// entries because the frame and directly watched windows take turns.
+struct TileCache {
+    accurate: bool,
+    img: image::RgbaImage,
+    tiles: Vec<Vec<Line>>,
+}
+
+const CACHED_FRAMES: usize = 3;
+static TILE_CACHE: std::sync::Mutex<Vec<TileCache>> = std::sync::Mutex::new(Vec::new());
+
+/// Drops the cached frames (pausing, going dark), so no raw frame outlives watching.
+pub fn forget() {
+    TILE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// Whether a rectangle has exactly the same pixels in two images of the same size.
+fn same_pixels(a: &image::RgbaImage, b: &image::RgbaImage, x: u32, y: u32, w: u32, h: u32) -> bool {
+    let stride = a.width() as usize * 4;
+    let (ra, rb) = (a.as_raw(), b.as_raw());
+    (y..y + h).all(|row| {
+        let s = row as usize * stride + x as usize * 4;
+        ra[s..s + w as usize * 4] == rb[s..s + w as usize * 4]
+    })
 }
 
 /// Drop lines that another line on the same row already covers (tile overlaps read the
@@ -297,5 +339,139 @@ mod tests {
         for l in lines.iter().take(8) {
             println!("{:>5.0},{:>5.0} {}", l.x, l.y, l.text);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tile_tests {
+    use super::*;
+
+    /// A Retina-sized frame of stand-in text: fake secrets and normal lines.
+    pub fn page(w: u32, h: u32, seed: u32) -> image::RgbaImage {
+        let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([250, 250, 250, 255]));
+        let defs = eframe::egui::FontDefinitions::default();
+        let bytes = (*defs.font_data["Hack"].font).as_ref().to_vec();
+        let font = ab_glyph::FontRef::try_from_slice(&bytes).unwrap();
+        let lines = ["export STRIPE_KEY=sk\x5flive_51HxFakeFakeFakeFake0123456789", "a normal sentence that should stay readable", "token: gh\x70_16C7e42F292c6912E7710c838347Ae178B4a", "cargo build --release && ./run"];
+        let (mut y, mut i) = (20u32, seed);
+        while y + 40 < h {
+            let x = 30 + (i * 397 % (w / 2)) as i32;
+            imageproc::drawing::draw_text_mut(&mut img, image::Rgba([20, 20, 20, 255]), x, y as i32, ab_glyph::PxScale::from(26.0), &font, lines[i as usize % lines.len()]);
+            y += 46;
+            i += 1;
+        }
+        img
+    }
+
+    fn texts(l: &[Line]) -> Vec<String> {
+        let mut v: Vec<String> = l.iter().map(|l| l.text.clone()).collect();
+        v.sort();
+        v
+    }
+
+    // One test, so the shared cache isn't used by two tests at once.
+    #[test]
+    fn unchanged_tiles_are_reused_and_changes_are_read() {
+        forget();
+        let a = page(2560, 1600, 0);
+        let first = recognize(&a, true).unwrap();
+        assert!(first.len() > 20, "the page is read ({} lines)", first.len());
+        // The same frame again: same result, now from the cache.
+        let t = std::time::Instant::now();
+        let again = recognize(&a, true).unwrap();
+        assert_eq!(texts(&first), texts(&again));
+        assert!(t.elapsed().as_millis() < 100, "cached frame took {:?}", t.elapsed());
+        // Write a new fake secret into one corner: it must be read, not served from the cache.
+        let mut b = a.clone();
+        let defs = eframe::egui::FontDefinitions::default();
+        let bytes = (*defs.font_data["Hack"].font).as_ref().to_vec();
+        let font = ab_glyph::FontRef::try_from_slice(&bytes).unwrap();
+        imageproc::drawing::draw_filled_rect_mut(&mut b, imageproc::rect::Rect::at(1700, 1450).of_size(800, 60), image::Rgba([250, 250, 250, 255]));
+        imageproc::drawing::draw_text_mut(&mut b, image::Rgba([20, 20, 20, 255]), 1720, 1460, ab_glyph::PxScale::from(26.0), &font, "AWS_KEY=AK\x49AIOSFODNN7EXAMPLE");
+        let changed = recognize(&b, true).unwrap();
+        assert!(changed.iter().any(|l| l.text.contains("AK\x49AIOSFODNN7EXAMPLE")), "the new secret is read");
+        forget();
+        let fresh = recognize(&b, true).unwrap();
+        assert_eq!(texts(&changed), texts(&fresh), "cached + re-read tiles match a fresh read");
+        forget();
+    }
+
+    #[test]
+    #[ignore = "timing only"]
+    fn tile_timing() {
+        let a = page(2560, 1600, 0);
+        let b = page(2560, 1600, 1);
+        forget();
+        let _ = recognize(&a, true);
+        let t = std::time::Instant::now();
+        for i in 0..4 {
+            forget();
+            recognize(if i % 2 == 0 { &a } else { &b }, true).unwrap();
+        }
+        println!("new frame every time: {:.0} ms", t.elapsed().as_secs_f64() * 250.0);
+        let mut c = a.clone();
+        let t = std::time::Instant::now();
+        for i in 0..4 {
+            // Typing: one small area changes per frame.
+            imageproc::drawing::draw_filled_rect_mut(&mut c, imageproc::rect::Rect::at(100 + i * 30, 100).of_size(20, 20), image::Rgba([0, 0, 0, 255]));
+            recognize(&c, true).unwrap();
+        }
+        println!("small change per frame: {:.0} ms", t.elapsed().as_secs_f64() * 250.0);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod row_tests {
+    use super::*;
+
+    /// The old layout: rows of tiles every STRIDE (512 px), as before 0.8.3.
+    fn old_tiling(img: &image::RgbaImage) -> Vec<Line> {
+        let (w, h) = (img.width(), img.height());
+        let starts = |len: u32| -> Vec<u32> {
+            let mut v: Vec<u32> = (0..).map(|i| i * 512).take_while(|&x| x + 1024 < len).collect();
+            v.push(len - 1024);
+            v
+        };
+        let mut out = vec![];
+        for &y in &starts(h) {
+            for &x in &starts(w) {
+                for mut l in imp::recognize(&image::imageops::crop_imm(img, x, y, 1024, 1024).to_image(), true).unwrap() {
+                    l.x += x as f32;
+                    l.y += y as f32;
+                    out.push(l);
+                }
+            }
+        }
+        dedupe(out)
+    }
+
+    #[test]
+    #[ignore = "slow (reads two layouts); run with --ignored before changing the tiling"]
+    fn fewer_rows_hide_everything_the_old_layout_hid() {
+        let det = crate::privacy::Detector::new(&crate::config::Privacy::default());
+        for (w, h, seed) in [(2560, 1600, 0), (2560, 1600, 3), (3440, 1440, 1), (1800, 2200, 2)] {
+            let img = super::tile_tests::page(w, h, seed);
+            forget();
+            let new = recognize(&img, true).unwrap();
+            let old = old_tiling(&img);
+            // Every secret the old layout found is covered by one the new layout finds there.
+            let secret = |l: &Line| det.rule(&l.text).is_some();
+            let missed: Vec<&Line> = old
+                .iter()
+                .filter(|o| secret(o))
+                .filter(|o| {
+                    !new.iter().filter(|n| secret(n)).any(|n| {
+                        let dy = (n.y + n.h).min(o.y + o.h) - n.y.max(o.y);
+                        let dx = (n.x + n.w).min(o.x + o.w) - n.x.max(o.x);
+                        dy > 0.5 * o.h && dx > 0.0
+                    })
+                })
+                .collect();
+            assert!(missed.is_empty(), "{w}x{h}: the new layout misses {:?}", missed.iter().map(|l| (&l.text, l.x, l.y)).collect::<Vec<_>>());
+            let n_new = new.iter().filter(|l| secret(l)).count();
+            let n_old = old.iter().filter(|l| secret(l)).count();
+            println!("{w}x{h}: secret lines old {n_old}, new {n_new}");
+        }
+        forget();
     }
 }

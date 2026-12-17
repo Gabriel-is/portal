@@ -302,6 +302,7 @@ impl App {
         if !on {
             self.shared.frames.lock().unwrap().clear();
             self.shared.hidden.lock().unwrap().clear();
+            ocr::forget();
         }
     }
 }

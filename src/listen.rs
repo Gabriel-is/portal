@@ -293,6 +293,7 @@ pub fn go_dark(sh: &Shared, d: Dark) -> bool {
         sh.watching.store(false, Ordering::Relaxed);
         sh.frames.lock().unwrap().clear();
         sh.hidden.lock().unwrap().clear();
+        crate::ocr::forget();
     }
     ears.new_speech.notify_all();
     if changed {
