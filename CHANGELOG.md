@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.3
+
+- **Faster on big screens.** On a Retina or ultrawide frame, portal now skips re-reading parts of the screen that haven't changed, and no longer reads one band of the screen twice. A new full frame takes about a third less time, and a frame where you've only typed takes about a quarter of the time. The same secrets are hidden as before (checked against the old method). The kept copies of recent frames live in memory only and are dropped when you pause or go dark.
+- **An automated test round.** `python3 -I tests/e2e.py` runs most of the release checklist against a throwaway copy of portal that sees stand-in screens. It never captures your real screen. tests/E2E.md lists what still needs eyes.
+
 ## 0.8.2
 
 - **Now AGPL-3.0.** portal is open source under the GNU Affero GPL v3, and the README walks a newcomer through building it.

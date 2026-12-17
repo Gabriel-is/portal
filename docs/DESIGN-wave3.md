@@ -4,18 +4,18 @@
 
 ## Approve in two minutes
 
-Reply "approved as recommended", or give the numbers you want changed. The evidence for Q1, Q10 and Q12 is in `lab/record-cost/FINDING.md` (branch `lab/record-cost`; benchmarks run on stand-in frames).
+Reply "approved as recommended", or give the numbers you want changed. The evidence for Q1, Q10 and Q12 is in `lab/record-cost/FINDING.md` (branch `lab/record-cost`). The evidence for Q4 and Q8 is in `lab/override-stability` and `lab/draw-order` (branch `lab/wave3`). All of it ran on stand-in frames.
 
 | Q | Recommendation | Why |
 |---|---|---|
 | Q1 | Off by default, keep 3 days or 200 MB | A frame is 28–110 KB as JPEG, so 200 MB holds about 2,000–7,000 frames, which is many hours at smart-watching rates |
 | Q2 | Skip the unredacted side-by-side view | Nothing unredacted ever touches disk. The log draws outlines where things were hidden instead |
 | Q3 | Log speech text too | Same choke point. The text is already scrubbed |
-| Q4 | Hash, not plain text | An allow-list of plain text would be a list of near-secrets on disk |
+| Q4 | Hash the **normalised** text (letters and digits only, lowercased), salted per install | Lab (`lab/override-stability`): OCR reads the same fake secret differently from frame to frame. An exact match failed in 0 of 24 reads for 2 of 5 lines, while normalised text matched every read for 3 of 5. A miss fails safe (it stays hidden). Plain text would be a list of near-secrets on disk |
 | Q5 | Card numbers and blocked apps can never be allowed. Private keys can't either | They're the worst leaks, and a click by mistake shouldn't undo them |
 | Q6 | Overrides only work in testing mode | A stray click in normal mode can't reveal anything |
 | Q7 | Ctrl+Option+Cmd+D (Windows: Ctrl+Alt+Shift+D) | Matches the other hotkeys and is free |
-| Q8 | Marks stay until cleared, and the agent is told how many | "Look at this" only works if the marks persist |
+| Q8 | Marks stay until cleared, and the agent is told how many. **Marks are drawn after the privacy filter** | "Look at this" only works if the marks persist. Lab (`lab/draw-order`): an arrow through fake secret lines stopped 2 of 5 being detected while they were still readable, so marks must never be in the image OCR reads |
 | Q9 | Yes: agent marks in a different colour, and you can delete them | It reuses `annotate show:true` |
 | Q10 | Yes, filtered frames, at whatever rate the filter manages | The lab shows the filter is the limit, not the encoder: 32 ms per 1280×800 frame (15–30 fps), but 377 ms per Retina full screen (2–3 fps). Only frames that change get OCR, so still screens record smoothly. Shrinking frames before OCR to go faster hid fewer secrets (4 lines instead of 6), so it's ruled out. Encode with the OS (VideoToolbox, Media Foundation): it takes 0.3–0.7 s for 10 s of frames and needs no bundled encoder |
 | Q11 | Only your hotkey and rules you've approved. An agent can ask, and you click to start | Recording is the most exposing thing portal does |
@@ -76,7 +76,7 @@ Overrides are listed in Settings → Privacy, each with a Remove button.
 **What it does.** A hotkey (proposal: Ctrl+Option+Cmd+D) freezes nothing and covers nothing extra. It turns the frame's inside into a canvas with a small toolbar: box, arrow, freehand, highlighter, text, numbered step, blur, undo, clear, done. Marks stay on screen until you press Clear or Esc, and they're in the frames the agent sees ("look at this"). That's the point of the feature.
 
 **How it's built**
-- Marks use the same `annotate::Mark` type and renderer that agents use. The overlay draws them live, and capture burns them into the frame copy before privacy filtering.
+- Marks use the same `annotate::Mark` type and renderer that agents use. The overlay draws them live. Capture runs the privacy filter on the unmarked frame first, then burns the marks into the filtered copy. Marks drawn first can break OCR of a secret under them (see `lab/draw-order`), so they never touch what gets hidden.
 - Blur is an extra hide. It's applied after the privacy filter too, so it can only remove information, never add it.
 - While draw mode is on, clicks go to the canvas, not the app underneath, and the frame border shows a different style so you know.
 - The same toolbar opens on a fresh screenshot (Snip, then Draw) before it's saved or copied.
