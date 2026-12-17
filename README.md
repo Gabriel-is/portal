@@ -5,7 +5,7 @@ Frame part of your screen with an overlay window. Your AI agent watches that are
 Before a frame ever leaves portal, it's filtered on your machine:
 - windows of blocked apps (password managers by default) are blacked out
 - on-device OCR finds anything that looks like a secret (API keys, tokens, passwords, private keys, credentials in URLs) and blacks it out
-- nothing is written to disk: frames live in memory for two minutes at most and are dropped when you pause
+- watched frames stay in memory, for two minutes at most, and are dropped when you pause. The only images written to disk are screenshots: the ones you take, and the ones an agent saves when you ask (to `~/Pictures/portal`, after the same filtering). See [What portal stores and sends](#what-portal-stores-and-sends)
 
 It's one small Rust binary for macOS (Apple Silicon and Intel) and Windows.
 
@@ -82,6 +82,7 @@ portal can also listen, so your agent knows what you just said as well as what's
 - Speech is turned into text on your machine with [whisper.cpp](https://github.com/ggerganov/whisper.cpp). The model (base.en, 148 MB) downloads once from Hugging Face when you click Download, and is checked against its published checksum.
 - Audio is never saved. The text is scrubbed like the screen (anything after "my password is", "PIN:" and similar is hidden) and kept in memory for 5 minutes.
 - Say **"portal, go dark"** to stop watching and listening at once. What you said in the last 15 seconds is dropped too, and your agent only hears "user went private". Say **"portal, I'm back"** to come back. "Don't listen" and "don't watch" turn off just one side.
+- While you're dark, the mic stays on and your speech is still turned into text on your machine, so portal can hear "portal, I'm back". That text is dropped as soon as it's checked. It isn't kept or sent. To turn the mic off completely, turn Listen off (the hotkey or Settings).
 - Agent tools: `listen` (what you said recently) and `wait_for_speech`.
 
 ## Screenshots
@@ -154,7 +155,7 @@ ssh mac 'open -a ~/Applications/Portal.app --args --watch'
 
 On Windows, start portal from a desktop session: processes started by an SSH service can't see the desktop.
 
-To listen beyond localhost you need a token: `PORTAL_TOKEN=$(openssl rand -hex 16) portal --bind 0.0.0.0`, then connect with `--header "Authorization: Bearer $PORTAL_TOKEN"`.
+Use an SSH tunnel (above) to reach portal from another machine. portal speaks plain HTTP, so don't expose it on a network address: `--bind` exists, but anyone on that network who learns the token could read your screen.
 
 ## Security notes
 
@@ -162,6 +163,19 @@ To listen beyond localhost you need a token: `PORTAL_TOKEN=$(openssl rand -hex 1
 - Each user on the machine gets their own port (7878 for the first, then 7879…) and an access token in their own settings folder that only they can read. Another user's agents can't see your screen. `portal stdio` reads the token for you; HTTP clients send `Authorization: Bearer $(portal token)`.
 - Only you can start capture. An agent can pause it, but can't resume it.
 - portal never logs screen content.
+
+## What portal stores and sends
+
+On disk:
+- **Settings and the access token**: in `~/Library/Application Support/portal` (Windows: `%APPDATA%\portal`), readable only by you. The settings folder also remembers where you placed the frame on each monitor setup.
+- **Screenshots**: in `~/Pictures/portal`, filtered for secrets and blocked apps unless you turn that off. These are the ones you take, plus any image an agent saves with `save_frame`. Set `shots.expire_days` to have old ones deleted.
+- **The Listen model**, if you download it.
+- No watched frames, audio or transcripts.
+
+Over the network (nothing else, and no telemetry):
+- **The update check**: once a day, portal asks GitHub's releases API whether there's a newer version. Turn it off in Settings (`ui.check_updates`). Updates are downloaded from GitHub Releases and checked against the release's SHA-256.
+- **The Listen model download**: from Hugging Face, only when you click Download.
+- **Hooks you set up** that post to a URL. Those may only go to this machine (localhost).
 
 ## Claude Code plugin
 

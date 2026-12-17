@@ -1,9 +1,9 @@
 {
   "name": "portal",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "Let Claude see a part of your screen you frame with an overlay, filtered for secrets and blocked apps on your machine.",
   "license": "AGPL-3.0-only",
   "mcpServers": {
-    "portal": { "type": "http", "url": "http://127.0.0.1:7878/mcp" }
+    "portal": { "command": "/Applications/Portal.app/Contents/MacOS/portal", "args": ["stdio"] }
   }
 }

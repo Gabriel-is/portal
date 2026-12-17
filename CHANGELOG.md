@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.4
+
+Fixes from the open-source audit:
+- **Blocked apps stay hidden under overlays.** Before, any window in front of a blocked app (including a see-through overlay, such as an annotation or recording tool) put the blocked app's pixels back. Now only normal, fully opaque windows can show over a blocked app.
+- **No frame when portal can't tell what's on screen.** If the window list can't be read, portal sends no frame or screenshot, and tells the agent why. It no longer sends the frame unmasked.
+- **Agents can change fewer settings.** An agent may change privacy, capture, Listen's phrases, token budgets, screenshot redaction, the title bar and the paused look. Hotkeys, the screenshot folder and expiry, the models and the other UI settings are now yours only, in Settings. An agent can no longer add a hook that runs a command.
+- **The Allow prompt shows the whole request.** Every change an agent asks for is listed in full, one per line, beside the title bar, so a harmless first item can't hide the rest.
+- README: what portal stores and sends (disk, network, the mic while you're dark), and a safer way to connect from another machine. The Claude Code plugin now connects through `portal stdio`.
+
 ## 0.8.3
 
 - **Faster on big screens.** On a Retina or ultrawide frame, portal now skips re-reading parts of the screen that haven't changed, and no longer reads one band of the screen twice. A new full frame takes about a third less time, and a frame where you've only typed takes about a quarter of the time. The same secrets are hidden as before (checked against the old method). The kept copies of recent frames live in memory only and are dropped when you pause or go dark.
