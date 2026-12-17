@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1
+
+- **Watching can't freeze silently.** If a macOS screen capture call gets stuck, portal now gives up on it after 4 seconds, says so in the title bar, and keeps going instead of freezing with no sign.
+- **Speech models are checked.** A downloaded speech model must match its published checksum, or it isn't kept. A model already on disk is checked once the next time Listen starts, and a bad one is removed so you can download it again.
+- **Mic level in Settings.** While listening, Settings → Listen shows a live mic level, so you can tell portal is hearing you.
+
 ## 0.8.0
 
 - **Portal works when something happens, not on a clock.** By default it now keeps a frame when you click, type or scroll in the frame, switch apps there, or the frame visibly changes, and otherwise does one cheap check a second with no text reading. The title bar says "watching · idle" while nothing is happening. Settings → Capture: when something happens, all the time, or on each click; pick what counts and how much must change. Your agent asking counts too.

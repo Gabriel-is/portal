@@ -209,6 +209,13 @@ Portal already spots secrets on screen. Let the user capture one into the macOS 
 - **Only the need-to-know** goes to the main session (a cross-session message or the bus), so the expensive session wakes only when it should.
 - **Later:** A/B-test the pre-reader model and thresholds.
 
+## Built in 0.8.1 (2026-12-16): fixes while wave 3 waits for approval
+
+- Capture calls (`grab` and per-window `capture_image`) run on a helper thread with a 4 s deadline. While one is still stuck, new calls are skipped and the title bar shows the error. This covers the SLWindowListCreateImage hang seen in a 0.8.0 dev run.
+- Speech models are checked against the Hugging Face LFS SHA-256 and exact size, both on download and once on first load (a `.bin.checked` stamp keyed by size and mtime). `has_model` now needs the exact size.
+- Settings → Listen shows a mic level bar while listening. Not checked by eye.
+- Wave 3 design written: docs/DESIGN-wave3.md, **awaiting Gabe** (12 questions).
+
 ## Built in 0.8.0 (2026-12-13): wave 2, smart watching, placement, edge bar, event hooks
 
 Built on feat/0.8.0, stacked on feat/listen (0.7.x).
