@@ -1,0 +1,12 @@
+# The privacy filter's tests and the leak demo are full of fake secrets on purpose
+# (AWS's documented example key, GitHub's docs token, made-up Slack/Stripe/JWT strings).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "fake secrets used to test the redaction"
+paths = [
+  '''src/privacy\.rs''',
+  '''src/listen\.rs''',
+  '''examples/leak_image\.rs''',
+]

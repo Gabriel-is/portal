@@ -18,12 +18,20 @@ After that, portal updates itself.
 
 ## Quick start (from source)
 
+You need:
+- **Rust**, current stable, from [rustup.rs](https://rustup.rs) (`rustup update` if you already have it)
+- **CMake** and a C/C++ compiler, to build whisper.cpp for Listen: on macOS `xcode-select --install` and `brew install cmake`; on Windows, Visual Studio Build Tools with C++ and CMake
+- macOS 12.3 or newer, or Windows 10/11
+
 ```sh
+git clone <this repo> && cd porthole
 cargo build --release
 scripts/bundle-macos.sh && open target/Portal.app       # macOS; on Windows run target/release/portal.exe
 scripts/dmg-macos.sh                                    # optional: target/Portal.dmg
 claude mcp add portal -- /Applications/Portal.app/Contents/MacOS/portal stdio
 ```
+
+The first time it opens, macOS asks for Screen Recording permission. Grant it, then quit and reopen portal. If you build often, sign each build with the same identity (set `PORTAL_SIGN_IDENTITY`, or have an Apple Development certificate in your keychain) so macOS keeps the permission between rebuilds. Unsigned builds work, but you'll be asked again after each one.
 
 Then ask Claude to "set up portal". The bundled skill walks you through privacy, token and capture settings in the conversation.
 
@@ -65,6 +73,16 @@ Click **Windows** on the frame to list the windows on your desktop.
 - **Frame it** moves the portal frame around a window. If the window reaches the top of the screen, portal also watches it directly, so nothing hides under the frame's title bar.
 
 While watching, the frame outlines every area hidden from the agent (secrets, blocked apps) and says so in the status bar. If a capture fails, the frame dims and shows the reason.
+
+## Listen (optional)
+
+portal can also listen, so your agent knows what you just said as well as what's on screen.
+
+- Turn it on with **Ctrl+Option+Cmd+L** (Windows: **Ctrl+Alt+Shift+L**) or in Settings › Listen. It's off every time portal starts, and an agent can't turn it on.
+- Speech is turned into text on your machine with [whisper.cpp](https://github.com/ggerganov/whisper.cpp). The model (base.en, 148 MB) downloads once from Hugging Face when you click Download, and is checked against its published checksum.
+- Audio is never saved. The text is scrubbed like the screen (anything after "my password is", "PIN:" and similar is hidden) and kept in memory for 5 minutes.
+- Say **"portal, go dark"** to stop watching and listening at once. What you said in the last 15 seconds is dropped too, and your agent only hears "user went private". Say **"portal, I'm back"** to come back. "Don't listen" and "don't watch" turn off just one side.
+- Agent tools: `listen` (what you said recently) and `wait_for_speech`.
 
 ## Screenshots
 
@@ -158,4 +176,4 @@ The repo includes `.claude-plugin/` (manifest plus marketplace), so it can be ad
 
 ## License
 
-MIT
+[AGPL-3.0-only](LICENSE). The dependencies are all under permissive licenses that are compatible with it (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode, CDLA-Permissive). The whisper models are MIT, from OpenAI via whisper.cpp.
