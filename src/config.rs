@@ -324,6 +324,16 @@ impl Default for Tokens {
     }
 }
 
+/// Unix permission bits for portal's own settings files; no-op elsewhere.
+pub fn private_mode(p: &std::path::Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
+    }
+    let _ = (p, mode);
+}
+
 pub fn path() -> PathBuf {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
@@ -348,12 +358,17 @@ impl Config {
         }
     }
 
+    /// Writes the settings, readable by this user only (they name your hooks and the
+    /// apps and patterns you hide).
     pub fn save(&self) -> std::io::Result<()> {
         let p = path();
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir)?;
+            private_mode(dir, 0o700);
         }
-        std::fs::write(&p, serde_json::to_string_pretty(self).unwrap())
+        std::fs::write(&p, serde_json::to_string_pretty(self).unwrap())?;
+        private_mode(&p, 0o600);
+        Ok(())
     }
 
     /// Clamp values to sane ranges.

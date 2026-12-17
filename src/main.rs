@@ -1014,30 +1014,28 @@ fn default_port() -> u16 {
 
 /// This user's access token, created on first use in their settings folder (mode 600).
 fn user_token() -> String {
-    let path = config::path().with_file_name("token");
-    if let Ok(t) = std::fs::read_to_string(&path) {
+    token_at(&config::path().with_file_name("token"))
+}
+
+/// Reads the token at `path`, or makes a new one there. A token file that other users
+/// can read (left by an older build) is tightened to 600 before it's used.
+fn token_at(path: &std::path::Path) -> String {
+    if let Ok(t) = std::fs::read_to_string(path) {
         let t = t.trim().to_string();
         if t.len() >= 32 {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o077 != 0) {
+                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+                }
+            }
             return t;
         }
     }
+    // 24 bytes from the OS's secure random source, on every platform.
     let mut bytes = [0u8; 24];
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            let _ = f.read_exact(&mut bytes);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        use std::hash::{BuildHasher, Hasher};
-        for chunk in bytes.chunks_mut(8) {
-            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-            chunk.copy_from_slice(&h.finish().to_le_bytes()[..chunk.len()]);
-        }
-    }
+    getrandom::fill(&mut bytes).expect("the OS random source is unavailable");
     let t: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -1049,11 +1047,36 @@ fn user_token() -> String {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    if let Ok(mut f) = o.open(&path) {
+    if let Ok(mut f) = o.open(path) {
         use std::io::Write;
         let _ = f.write_all(t.as_bytes());
     }
     t
+}
+
+#[cfg(test)]
+mod token_tests {
+    #[test]
+    fn token_is_random_private_and_kept() {
+        let dir = std::env::temp_dir().join(format!("portal-token-test-{}", std::process::id()));
+        let p = dir.join("token");
+        let a = super::token_at(&p);
+        assert_eq!(a.len(), 48);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(super::token_at(&p), a, "the same token comes back");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+            // An old world-readable token file is tightened.
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(super::token_at(&p), a);
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let other = dir.join("token2");
+        assert_ne!(super::token_at(&other), a);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 fn http_get(port: u16, path: &str) -> Option<String> {

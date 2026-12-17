@@ -91,7 +91,8 @@ fn handle(mut req: tiny_http::Request, shared: &Shared, token: Option<&str>, loc
         return respond(req, 403, r#"{"error":"bad Host header"}"#.into());
     }
     if let Some(tok) = token {
-        if get_header(&req, "Authorization") != Some(format!("Bearer {tok}").as_str()) {
+        let sent = get_header(&req, "Authorization").and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("");
+        if !same_secret(sent, tok) {
             return respond(req, 401, r#"{"error":"unauthorized"}"#.into());
         }
     }
@@ -123,16 +124,40 @@ fn handle(mut req: tiny_http::Request, shared: &Shared, token: Option<&str>, loc
         _ => return respond(req, 405, r#"{"error":"POST JSON-RPC to /mcp"}"#.into()),
     }
 
-    let mut body = String::new();
-    if req.as_reader().read_to_string(&mut body).is_err() {
-        return respond(req, 400, r#"{"error":"bad body"}"#.into());
-    }
+    let body = match read_capped(req.as_reader(), MAX_BODY) {
+        Ok(b) => b,
+        Err(code) => return respond(req, code, r#"{"error":"bad or oversized body"}"#.into()),
+    };
     match handle_body(&body, shared) {
         Some(v) => respond(req, 200, v),
         None => {
             let _ = req.respond(tiny_http::Response::empty(202));
         }
     }
+}
+
+/// JSON-RPC requests are small; anything bigger is refused rather than buffered.
+const MAX_BODY: u64 = 4 << 20;
+
+/// Reads a request body of at most `max` bytes: Err(413) when it's bigger, Err(400) when
+/// it isn't UTF-8 or can't be read.
+fn read_capped(r: &mut dyn std::io::Read, max: u64) -> Result<String, u16> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    r.take(max + 1).read_to_end(&mut buf).map_err(|_| 400u16)?;
+    if buf.len() as u64 > max {
+        return Err(413);
+    }
+    String::from_utf8(buf).map_err(|_| 400)
+}
+
+/// Compares two secrets in time that doesn't depend on where they first differ.
+fn same_secret(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Handle one JSON-RPC message or batch; `None` when nothing needs a reply.
@@ -997,4 +1022,24 @@ fn spread<'a>(items: &[&'a Frame], max: usize) -> Vec<&'a Frame> {
         return items.to_vec();
     }
     (0..max).map(|i| items[(i * (items.len() - 1)) / (max - 1).max(1)]).collect()
+}
+
+#[cfg(test)]
+mod http_tests {
+    use super::*;
+
+    #[test]
+    fn secrets_compare_exactly() {
+        assert!(same_secret("abc123", "abc123"));
+        assert!(!same_secret("abc124", "abc123"));
+        assert!(!same_secret("abc12", "abc123"));
+        assert!(!same_secret("", "abc123"));
+    }
+
+    #[test]
+    fn big_bodies_are_refused() {
+        assert_eq!(read_capped(&mut "{}".as_bytes(), 10), Ok("{}".into()));
+        assert_eq!(read_capped(&mut "x".repeat(11).as_bytes(), 10), Err(413));
+        assert_eq!(read_capped(&mut &[0xffu8, 0xfe][..], 10), Err(400));
+    }
 }
