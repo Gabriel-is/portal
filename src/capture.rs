@@ -169,9 +169,23 @@ struct Smart {
     click_due: Option<Instant>,
     /// The focused app last seen in the frame, for app_switch.
     app: Option<String>,
+    /// The window list for activity checks only (which window is focused). Listing windows
+    /// costs about 20 ms, and typing would otherwise ask every 100 ms. Never used for the
+    /// privacy blackout, which always lists windows fresh.
+    wins: Option<(Instant, Vec<privacy::Win>)>,
 }
 
+/// How long the activity checks may reuse a window list.
+const WINS_FOR: Duration = Duration::from_millis(300);
+
 impl Smart {
+    fn windows(&mut self, cfg: &crate::config::Config, u: f32) -> &[privacy::Win] {
+        if self.wins.as_ref().is_none_or(|(t, _)| t.elapsed() >= WINS_FOR) {
+            self.wins = Some((Instant::now(), privacy::windows(&cfg.privacy, u)));
+        }
+        &self.wins.as_ref().unwrap().1
+    }
+
     fn idle(&self) -> bool {
         let quiet = |t: Option<Instant>| t.is_none_or(|t| t.elapsed() > Duration::from_secs(2));
         quiet(self.last_act) && quiet(self.last_capture)
@@ -203,14 +217,19 @@ impl Smart {
                 .collect();
             if !seen.is_empty() {
                 let inside = ocr::cursor_pos(r.ppp).is_some_and(|(x, y)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
-                let focused_in = || {
-                    let wins = privacy::windows(&cfg.privacy, unit(&r));
-                    let m = Mapping { rx: r.x, ry: r.y, sx: 1.0, sy: 1.0, iw: r.w as u32, ih: r.h as u32 };
-                    privacy::visible(&wins, &m).into_iter().any(|(i, _)| wins[i].focused)
-                };
+                let mut focused_in: Option<bool> = None;
                 for k in seen {
-                    if inside || (k == "typing" && focused_in()) {
+                    if inside {
                         kinds.push(k);
+                    } else if k == "typing" {
+                        let f = *focused_in.get_or_insert_with(|| {
+                            let wins = self.windows(cfg, unit(&r));
+                            let m = Mapping { rx: r.x, ry: r.y, sx: 1.0, sy: 1.0, iw: r.w as u32, ih: r.h as u32 };
+                            privacy::visible(wins, &m).into_iter().any(|(i, _)| wins[i].focused)
+                        });
+                        if f {
+                            kinds.push(k);
+                        }
                     }
                 }
             }
@@ -255,9 +274,9 @@ impl Smart {
         }
         if on("app_switch") {
             if let Some(r) = region {
-                let wins = privacy::windows(&cfg.privacy, unit(&r));
+                let wins = self.windows(cfg, unit(&r));
                 let m = Mapping { rx: r.x, ry: r.y, sx: 1.0, sy: 1.0, iw: r.w as u32, ih: r.h as u32 };
-                let app = privacy::visible(&wins, &m).into_iter().map(|(i, _)| &wins[i]).find(|w| w.focused).map(|w| if w.blocked { "(hidden)".to_string() } else { w.app.clone() });
+                let app = privacy::visible(wins, &m).into_iter().map(|(i, _)| &wins[i]).find(|w| w.focused).map(|w| if w.blocked { "(hidden)".to_string() } else { w.app.clone() });
                 if app.is_some() && app != self.app {
                     let first = self.app.is_none();
                     self.app = app.clone();
@@ -786,6 +805,24 @@ mod hidden_tests {
         let r = super::hidden_areas(&a, &b);
         assert_eq!(r.len(), 2, "{r:?}");
         assert!(super::hidden_areas(&a, &a).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod smart_tests {
+    use super::*;
+
+    #[test]
+    fn activity_checks_reuse_the_window_list_briefly() {
+        let cfg = crate::config::Config::default();
+        let mut s = Smart::default();
+        let _ = s.windows(&cfg, 1.0);
+        let t1 = s.wins.as_ref().unwrap().0;
+        let _ = s.windows(&cfg, 1.0);
+        assert_eq!(s.wins.as_ref().unwrap().0, t1, "reused within {WINS_FOR:?}");
+        std::thread::sleep(WINS_FOR + Duration::from_millis(20));
+        let _ = s.windows(&cfg, 1.0);
+        assert!(s.wins.as_ref().unwrap().0 > t1, "listed again after {WINS_FOR:?}");
     }
 }
 

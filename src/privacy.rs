@@ -428,3 +428,19 @@ mod tests {
         assert!(!d().scrub("card 4111 1111 1111 1111 ok").contains("4111"));
     }
 }
+
+#[cfg(test)]
+mod window_bench {
+    #[test]
+    #[ignore = "timing only; lists the real desktop's windows (names are not printed)"]
+    fn window_list_cost() {
+        let p = crate::config::Privacy::default();
+        let _ = super::windows(&p, 1.0);
+        let t = std::time::Instant::now();
+        let mut n = 0;
+        for _ in 0..20 {
+            n = super::windows(&p, 1.0).len();
+        }
+        println!("windows(): {:.1} ms per call, {n} windows", t.elapsed().as_secs_f64() * 1000.0 / 20.0);
+    }
+}
