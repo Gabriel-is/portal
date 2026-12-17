@@ -442,6 +442,58 @@ impl Config {
         }
     }
 
+    /// Changes from `self` to `new` that an agent may never make, only the user in Settings
+    /// or the settings file. Agents get an allowlist: privacy, capture, Listen's phrases and
+    /// speech time, the token budgets, screenshot redaction, the title bar and the paused
+    /// look, and URL hooks. Loosening any of those still needs the user's OK (`loosening`).
+    pub fn agent_refused(&self, new: &Config) -> Vec<String> {
+        const ALLOWED: &[&str] = &[
+            "privacy.",
+            "capture.",
+            "listen.keep_seconds",
+            "listen.dark_phrases",
+            "listen.ears_off_phrases",
+            "listen.eyes_off_phrases",
+            "listen.back_phrases",
+            "tokens.session_budget",
+            "tokens.max_tokens_per_image",
+            "shots.redact",
+            "frame.bar",
+            "frame.when_paused",
+        ];
+        fn leaves(v: &serde_json::Value, at: String, out: &mut Vec<(String, serde_json::Value)>) {
+            match v {
+                serde_json::Value::Object(m) => {
+                    for (k, x) in m {
+                        leaves(x, if at.is_empty() { k.clone() } else { format!("{at}.{k}") }, out);
+                    }
+                }
+                _ => out.push((at, v.clone())),
+            }
+        }
+        let (mut a, mut b) = (vec![], vec![]);
+        let mut old = serde_json::to_value(self).unwrap_or_default();
+        let mut newv = serde_json::to_value(new).unwrap_or_default();
+        // Hooks are checked one by one below.
+        old.as_object_mut().map(|o| o.remove("hooks"));
+        newv.as_object_mut().map(|o| o.remove("hooks"));
+        leaves(&old, String::new(), &mut a);
+        leaves(&newv, String::new(), &mut b);
+        let mut out = vec![];
+        for (path, v) in &b {
+            let was = a.iter().find(|(p, _)| p == path).map(|(_, v)| v);
+            if was != Some(v) && !ALLOWED.iter().any(|ok| if ok.ends_with('.') { path.starts_with(ok) } else { path == ok }) {
+                out.push(format!("change {path}"));
+            }
+        }
+        for h in new.hooks.iter().filter(|h| !self.hooks.contains(h)) {
+            if !h.run.trim().is_empty() {
+                out.push(format!("add a hook that runs `{}`", h.run.trim()));
+            }
+        }
+        out
+    }
+
     /// Changes from `self` to `new` that loosen privacy or the user's token budget.
     /// An agent may make these only with the user's on-screen approval.
     pub fn loosening(&self, new: &Config) -> Vec<String> {
@@ -590,4 +642,29 @@ mod tests {
             k.parse::<global_hotkey::hotkey::HotKey>().unwrap();
         }
     }
+
+#[cfg(test)]
+mod agent_tests {
+    use crate::config::*;
+
+    #[test]
+    fn agents_only_change_the_allowlist() {
+        let a = Config::default();
+        let ok = merge(&a, &serde_json::json!({"privacy": {"blocked_apps": ["Slack"]}, "capture": {"fps": 1.0}, "frame": {"bar": "top"}, "tokens": {"session_budget": 5000}})).unwrap();
+        assert!(a.agent_refused(&ok).is_empty(), "{:?}", a.agent_refused(&ok));
+        for bad in [
+            serde_json::json!({"hotkeys": {"toggle_watch": "F1"}}),
+            serde_json::json!({"shots": {"folder": "/tmp/x"}}),
+            serde_json::json!({"tokens": {"model": "openai"}}),
+            serde_json::json!({"listen": {"model": "small.en"}}),
+            serde_json::json!({"ui": {"check_updates": false}}),
+            serde_json::json!({"frame": {"intensity": 0.0}}),
+            serde_json::json!({"hooks": [{"on": ["screenshot"], "run": "say hi", "url": ""}]}),
+        ] {
+            let b = merge(&a, &bad).unwrap();
+            assert!(b != a, "{bad} is a real change");
+            assert!(!a.agent_refused(&b).is_empty(), "{bad} should be refused");
+        }
+    }
+}
 }

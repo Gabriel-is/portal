@@ -151,6 +151,14 @@ def main():
     c, _ = call("get_config")
     check("2. 'while paused: hidden' is accepted", '"when_paused":"hidden"' in c.replace(" ", ""), "")
 
+    # Agents can't change settings outside their allowlist, not even with approval
+    for name, ch in [("hotkeys", {"hotkeys": {"toggle_watch": "F13"}}),
+                     ("a command hook", {"hooks": [{"on": ["screenshot"], "run": "echo e2e", "url": ""}]}),
+                     ("the screenshot folder", {"shots": {"folder": "/tmp/e2e-shots"}})]:
+        t, _ = call("set_config", {"changes": ch}, timeout=3)
+        c, _ = call("get_config")
+        check(f"an agent can't change {name}", "Only the user can" in t and "F13" not in c and "echo e2e" not in c and "e2e-shots" not in c, t[:160])
+
     # 6. Listen and privacy by voice (fake speech, listening switched on as by the user)
     def said(line):
         with open(speech, "a") as f:

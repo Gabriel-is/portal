@@ -270,7 +270,7 @@ fn tools() -> Value {
          "annotations": {"readOnlyHint": false}},
         {"name": "get_config", "description": "portal's settings: capture, privacy and token options, with the settings file path.",
          "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": true}},
-        {"name": "set_config", "description": "Change settings with a partial object (JSON merge patch), e.g. {\"privacy\":{\"blocked_apps\":[\"1Password\",\"Slack\"]}}. Lists replace the old list. Changes that tighten privacy or lower cost apply at once; changes that loosen privacy or raise the token budget wait for the user to click Allow on screen.",
+        {"name": "set_config", "description": "Change settings with a partial object (JSON merge patch), e.g. {\"privacy\":{\"blocked_apps\":[\"1Password\",\"Slack\"]}}. Lists replace the old list. Agents may change privacy, capture, listen phrases and keep_seconds, tokens budgets, shots.redact, frame.bar, frame.when_paused and URL hooks; anything else (hotkeys, other shots settings, models, ui, command hooks) is refused and is for the user to change in Settings. Changes that tighten privacy or lower cost apply at once; changes that loosen privacy or raise the token budget wait for the user to click Allow on screen.",
          "inputSchema": {"type": "object", "properties": {"changes": {"type": "object"}}, "required": ["changes"]}},
         {"name": "pause", "description": "Stop capturing and drop all buffered frames. Only the user can start it again.",
          "inputSchema": {"type": "object", "properties": {}}},
@@ -771,6 +771,10 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
             };
             if new == cfg {
                 return ok(vec![text("No change.")]);
+            }
+            let refused = cfg.agent_refused(&new);
+            if !refused.is_empty() {
+                return fail(format!("Not applied. Only the user can make these changes, in Settings: {}. Ask them if it's needed.", refused.join("; ")));
             }
             let loosen = cfg.loosening(&new);
             if !loosen.is_empty() {

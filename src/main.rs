@@ -809,6 +809,30 @@ impl eframe::App for App {
                 decide = Some(true);
             }
         }
+        // The bar's one line can't hold a long request, so list every change in full, one
+        // per line, next to the bar. Allow approves exactly what's listed here.
+        if let Some(p) = &pending {
+            let items: Vec<&str> = p.split("; ").collect();
+            let width = (full.width() - 32.0).clamp(200.0, 560.0);
+            let (pos, pivot) = match bar_pos {
+                place::Bar::Bottom => (Pos2::new(bar.min.x + 12.0, bar.min.y - 6.0), Align2::LEFT_BOTTOM),
+                _ => (Pos2::new(bar.min.x + 12.0, bar.max.y + 6.0), Align2::LEFT_TOP),
+            };
+            egui::Area::new(egui::Id::unique("approval-details"))
+                .fixed_pos(pos)
+                .pivot(pivot)
+                .interactable(false)
+                .order(egui::Order::Foreground)
+                .show(&ctx, |ui| {
+                    egui::Frame::new().fill(t.popup).stroke(egui::Stroke::new(1.0, t.agent)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
+                        ui.set_max_width(width);
+                        ui.label(egui::RichText::new(format!("An agent asks to make {} change{}. Allow approves all of them:", items.len(), if items.len() == 1 { "" } else { "s" })).color(t.text).strong());
+                        for i in &items {
+                            ui.label(egui::RichText::new(format!("• {i}")).color(t.text));
+                        }
+                    });
+                });
+        }
         if let Some(d) = decide {
             if let Some(p) = sh.pending.lock().unwrap().as_mut() {
                 p.decision = Some(d);
@@ -821,7 +845,10 @@ impl eframe::App for App {
         let listening = sh.ears.on.load(Ordering::Relaxed);
         let ears_status = sh.ears.status();
         let (label, color) = if let Some(p) = &pending {
-            (format!("Agent wants to {p}"), t.text)
+            (match p.split("; ").count() {
+                1 => format!("Agent wants to {p}"),
+                n => format!("Agent asks for {n} changes (listed below)"),
+            }, t.text)
         } else if let Some(m) = &toast {
             (m.clone(), t.text)
         } else if let Some(c) = &caption {
