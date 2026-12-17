@@ -4,7 +4,7 @@
 
 ## Approve in two minutes
 
-Reply "approved as recommended", or give the numbers you want changed. The evidence for Q1, Q10 and Q12 is in `lab/record-cost/FINDING.md` (branch `lab/record-cost`). The evidence for Q4 and Q8 is in `lab/override-stability` and `lab/draw-order` (branch `lab/wave3`). All of it ran on stand-in frames.
+Reply "approved as recommended", or give the numbers you want changed. The evidence for Q1, Q10 and Q12 is in `lab/record-cost/FINDING.md` (branch `lab/record-cost`). The Freefall comparison (annotation, speed, clicking) is in `lab/freefall` (branch `lab/freefall`). The evidence for Q4 and Q8 is in `lab/override-stability` and `lab/draw-order` (branch `lab/wave3`). All of it ran on stand-in frames.
 
 | Q | Recommendation | Why |
 |---|---|---|
@@ -102,6 +102,54 @@ Overrides are listed in Settings → Privacy, each with a Remove button.
 - Q10. Is "video = filtered frames at 5–10 fps" OK for now, given it's privacy-safe but not smooth?
 - Q11. Should an agent be able to start a recording at all, or only rules you've approved and your own hotkey?
 - Q12. Is a 1 GB cap OK, with the Mini short on disk? Proposal: 1 GB, plus a "recordings use X MB" line in Settings.
+
+## Cross-cutting requirements
+
+**Any model, any agent (Gabe, 2026-12-17: a baseline for everything, not a feature).**
+- **Any agent can drive portal.** It already speaks MCP over HTTP and `portal stdio`, so Claude Code, Codex and any MCP client or local-model app work today. Keep every new feature (draw mode, the log, overrides, recording) reachable through MCP tools, never through one vendor's API.
+- **The model sits behind an interface.** Today portal calls no model: the agent brings its own, and Listen uses local whisper. Anything that does call one (a built-in voice → draw loop, a fast yes/no decider, a vision grounding step) goes through one Rust trait. It would look like Freefall's `Provider` protocol: `name`, `supports_images`, and `stream(messages, images, tools, max_tokens) -> stream of text`.
+  - Each adapter is a thin HTTP client, with no vendor SDK.
+  - One "OpenAI-compatible" adapter covers Ollama, LM Studio and vLLM.
+  - Anthropic and Gemini get their own small adapters.
+  - Keys come only from env vars or the Keychain, never the settings file.
+- **Local vision models are an option.** When the provider is local, nothing leaves the machine, so say so in the title bar. Frames are still filtered first: the privacy filter runs whatever the provider.
+- **Worth copying from Freefall's provider layer:**
+  - a scripted **fake provider** (`fake:demo`) for tests and a no-key demo; portal's e2e harness would use it;
+  - **line-by-line command output**, so a reply can be acted on as it streams;
+  - **0–1000 normalised coordinates**, so models that see different image sizes all point the same way;
+  - a **delta de-duplicator** for providers that resend text on retry;
+  - error messages with **keys redacted**.
+
+## Learned from Freefall (lab, 2026-12-17) — awaiting Gabe
+
+Evidence: `lab/freefall/FINDING.md` (branch `lab/freefall`). Freefall's source was read; it was **not run**, pending Gabe's OK. portal was measured on a stand-in screen. A mark appears **within one frame** of the `annotate`/`point` call (the call itself takes 0.7–4 ms). A filtered look at a Retina frame takes 408 ms. The wait users feel is the agent's model.
+
+**Annotation upgrades (priority 1)**
+
+| # | Upgrade | Recommendation |
+|---|---|---|
+| F1 | **Fix the live overlay so it draws what `annotate` says.** Today an arrow shows as a ring at its tip, a circle as a box, text as a ring, all in one colour. | **Do first** (small, 1–2 days). Draw lines with heads, ellipses, highlights, text and numbers, each in its own colour, with `seconds`. Use the same `Mark` type as the PNG. |
+| F2 | **Stroke-in and fade**, as Freefall does: fade in 0.15 s, draw over ~0.45 s with ease-out, fade out 0.8 s. Repaint at 60 fps only while animating. | Yes, with F1. |
+| F3 | **Draw outside the frame.** Add a click-through overlay panel per display (non-activating NSPanel, level just under screenSaver, `canJoinAllSpaces \| stationary \| fullScreenAuxiliary \| ignoresCycle`, excluded from capture), so the agent can point at the Dock, a menu or another monitor. | Yes, in draw mode (part 3). Marks outside the frame need the agent to see there too, so start with the frame plus any watched windows. |
+| F4 | **Accessibility targets.** List the actionable elements in the frame as `#1…#150` (role, name, frame), so `point #12 "Save"` lands on the real button. Re-check an element before drawing on it, as Freefall does. | Yes. It's also the base for clicking, if that's ever wanted. Skip elements of blocked apps and password fields, and show names as untrusted text. |
+| F5 | **Click a mark to dismiss it**, and a "clear marks" hotkey. | Yes, small. |
+
+**Speed upgrades (priority 2)**
+
+| # | Upgrade | Recommendation |
+|---|---|---|
+| S1 | **Draw while the reply streams.** MCP tool calls arrive whole, so an outside agent can't stream marks. Add a `draw` tool that takes a few marks and returns at once, and tell agents (in the server instructions) to call it early and often rather than one big `annotate` at the end. | Yes: cheap, and it works with every agent. |
+| S2 | **Only send changed frames**, downscaled (Freefall: long edge 1280, JPEG 0.7, ≤ 4 fps, plus a 1 s heartbeat). portal already skips unchanged frames and re-reads only changed OCR tiles (0.8.3). | Keep portal's way. Consider a 1280 default for `max_edge` on Retina; the OCR filter still reads full resolution. |
+| S3 | **A built-in loop for voice → draw** ("portal, circle the Save button"), using a local or fast provider and Listen, without an outside agent. That's where Freefall's ~1.2 s comes from. | Later (wave 4). It needs the provider interface above. |
+| S4 | **A local fast path** for asks that need no model ("clear", "hide the frame"). | Already there for voice phrases; extend it with S3. |
+
+**Clicking and typing (priority 3, estimate only, not for portal now)**
+- **About 2–3 weeks on macOS, plus 1–2 weeks for Windows.**
+  - The input itself is small: CGEvent clicks and typing take 1–2 days.
+  - Accessibility targets (F4) take 4–6 days, and drawing gets them anyway.
+  - The safety work is the real cost, 4–6 days: confirming risky actions, refusing blocked apps and password fields, an Esc kill switch, per-session opt-in, and logging every action.
+- It ends portal's "no click or type tool" promise, which the audit counted as a strength.
+- **Recommendation:** not now. If it's ever wanted, build F4 first and keep clicking a separate, opt-in tool.
 
 ## Also for Gabe (not wave 3): open source and launch
 
