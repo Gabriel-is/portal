@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.6
+
+- **Portal lives in the menu bar, not the Dock.** On a Mac, portal no longer has a Dock icon, so its note card, marks and other windows can't make the Dock jump while an agent works. The eye in the menu bar shows whether portal is watching, and its menu has Start/Stop watching, Show/Hide the frame, Settings and Quit.
+- **"Frosted glass while paused" off really is clear.** Turning it off used to swap the glass for a blue tint. Now the paused frame shows just its border and a small label.
+- Marks that have faded out are cleared even when portal isn't watching, so it stops redrawing.
+
 ## 0.8.5
 
 - **Marks on screen look like what the agent drew.** Arrows have heads, circles are ellipses, highlights, text and numbered steps show as themselves, and each mark keeps its own colour. Before, an arrow showed as a ring at its tip and a circle as a box, all in one colour.
