@@ -2,6 +2,8 @@
 
 **Status: approved (Gabe, 2026-12-18): Q1–Q12 as recommended, build order as recommended, starting with F1.** F1, F2 and S1 (the `draw` tool) shipped in 0.8.5. 1. Sent-to-AI log is built in 0.8.8 (the hidden-area outlines on logged images are still to do). Next: 2. Hide overrides, then 3–4, one small bite at a time, with a version bump and a test round per bite. Written 2026-12-16 from roadmap sections 1e, 3, 4 and 4c.
 
+**Trial-session feedback: pending.** Gabe gave it in another session; it isn't recorded here yet.
+
 ## Approve in two minutes
 
 Reply "approved as recommended", or give the numbers you want changed. The evidence for Q1, Q10 and Q12 is in `lab/record-cost/FINDING.md` (branch `lab/record-cost`). The Freefall comparison (annotation, speed, clicking) is in `lab/freefall` (branch `lab/freefall`). The evidence for Q4 and Q8 is in `lab/override-stability` and `lab/draw-order` (branch `lab/wave3`). All of it ran on stand-in frames.
