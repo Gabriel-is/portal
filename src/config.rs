@@ -14,6 +14,8 @@ pub struct Config {
     pub frame: FrameStyle,
     pub shots: Shots,
     pub listen: Listen,
+    /// Sent-to-AI log: a copy on disk of what portal sent to agents. Off by default.
+    pub log: Log,
     /// Commands to run or local URLs to POST to when something happens (a screenshot, a
     /// checklist tick, going private, activity in the frame). Only the user's own machine.
     pub hooks: Vec<Hook>,
@@ -72,6 +74,24 @@ impl Default for Listen {
             eyes_off_phrases: v(&["don't watch"]),
             back_phrases: v(&["portal, I'm back"]),
         }
+    }
+}
+
+/// The Sent-to-AI log (Settings → Sent to AI).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Log {
+    /// Keep a copy of every tool result sent to an agent (images and text, already filtered).
+    pub enabled: bool,
+    /// Delete days older than this. 0 keeps them until the size cap.
+    pub keep_days: u32,
+    /// Drop the oldest files past this many MB.
+    pub max_mb: u32,
+}
+
+impl Default for Log {
+    fn default() -> Self {
+        Self { enabled: false, keep_days: 3, max_mb: 200 }
     }
 }
 
@@ -460,6 +480,7 @@ impl Config {
             "shots.redact",
             "frame.bar",
             "frame.when_paused",
+            "log.",
         ];
         fn leaves(v: &serde_json::Value, at: String, out: &mut Vec<(String, serde_json::Value)>) {
             match v {
@@ -541,6 +562,16 @@ impl Config {
         }
         if lb.keep_seconds > la.keep_seconds {
             out.push(format!("keep speech {}s instead of {}s", lb.keep_seconds, la.keep_seconds));
+        }
+        let (ga, gb) = (&self.log, &new.log);
+        if !ga.enabled && gb.enabled {
+            out.push("keep a copy on disk of everything sent to AI".into());
+        }
+        if gb.enabled && (gb.keep_days == 0 && ga.keep_days != 0 || gb.keep_days > ga.keep_days && ga.keep_days != 0) {
+            out.push(format!("keep the sent-to-AI log {} days instead of {}", gb.keep_days, ga.keep_days));
+        }
+        if gb.enabled && (gb.max_mb == 0 && ga.max_mb != 0 || gb.max_mb > ga.max_mb && ga.max_mb != 0) {
+            out.push(format!("let the sent-to-AI log use {} MB instead of {}", gb.max_mb, ga.max_mb));
         }
         if self.shots.redact && !new.shots.redact {
             out.push("save screenshots without redaction".into());

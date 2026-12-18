@@ -167,6 +167,8 @@ pub struct Shared {
     pub new_input: Condvar,
     /// Screenshots saved this session, oldest first.
     pub captures: Mutex<Vec<std::path::PathBuf>>,
+    /// The agent's name from MCP `initialize` (clientInfo.name), for the Sent-to-AI log.
+    pub client: Mutex<String>,
     pub port: u16,
     pub usage: Mutex<Usage>,
     pub last_seen: Mutex<Option<Instant>>,
@@ -225,6 +227,7 @@ impl Shared {
             inputs: Mutex::new(VecDeque::new()),
             new_input: Condvar::new(),
             captures: Mutex::new(vec![]),
+            client: Mutex::new(String::new()),
             port,
             usage: Mutex::new(Usage { since: Some(SystemTime::now()), ..Default::default() }),
             last_seen: Mutex::new(None),

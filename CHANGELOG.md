@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.8
+
+- **Sent to AI log.** A new tab beside Settings keeps a copy of every image and text portal sends to an agent, exactly as sent, so you can check what it saw. It's already filtered, so anything hidden stays hidden, and it lists the tool and which agent asked. It's off until you tick it. It keeps 3 days or 200 MB, and Clear wipes it. An agent can't turn it on or keep it longer without your Allow.
+
 ## 0.8.7
 
 - **Copy buttons work and say so.** The Copy button for the Claude Code command in "How it works", and "Copy results" on a checklist, now put the text on the clipboard every time and read "Copied!" for a moment afterwards.

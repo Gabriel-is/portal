@@ -14,6 +14,7 @@ mod ocr;
 mod panel;
 mod privacy;
 mod rex;
+mod sentlog;
 mod snip;
 mod menubar;
 mod cards;

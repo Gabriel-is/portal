@@ -1,6 +1,6 @@
 # Wave 3 design (0.9): sent-to-AI log, hide overrides, draw mode, GIF/video
 
-**Status: approved (Gabe, 2026-12-18): Q1–Q12 as recommended, build order as recommended, starting with F1.** F1, F2 and S1 (the `draw` tool) shipped in 0.8.5. Next: 1. Sent-to-AI log, then 2–4, one small bite at a time, with a version bump and a test round per bite. Written 2026-12-16 from roadmap sections 1e, 3, 4 and 4c.
+**Status: approved (Gabe, 2026-12-18): Q1–Q12 as recommended, build order as recommended, starting with F1.** F1, F2 and S1 (the `draw` tool) shipped in 0.8.5. 1. Sent-to-AI log is built in 0.8.8 (the hidden-area outlines on logged images are still to do). Next: 2. Hide overrides, then 3–4, one small bite at a time, with a version bump and a test round per bite. Written 2026-12-16 from roadmap sections 1e, 3, 4 and 4c.
 
 ## Approve in two minutes
 

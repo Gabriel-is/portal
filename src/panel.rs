@@ -15,6 +15,7 @@ pub enum Tab {
     Guide,
     News,
     Settings,
+    Sent,
 }
 
 #[derive(Default)]
@@ -28,6 +29,11 @@ pub struct Panel {
     folder_draft: Option<String>,
     /// Last Screen Recording check (time, allowed).
     access_checked: Option<(std::time::Instant, bool)>,
+    /// Sent to AI tab: entries and bytes on disk, re-read every few seconds.
+    sent: Option<(std::time::Instant, Vec<crate::sentlog::Entry>, u64)>,
+    /// Images loaded for the Sent to AI tab, by file name.
+    sent_tex: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    clear_armed: bool,
 }
 
 /// (version, items) newest first, parsed from CHANGELOG.md.
@@ -116,7 +122,7 @@ impl Panel {
                 .show(ui, |ui| {
                     ui.set_min_size(area.size() - egui::vec2(28.0, 28.0));
                     ui.horizontal(|ui| {
-                        for (tb, name) in [(Tab::Guide, "How it works"), (Tab::News, "What's new"), (Tab::Settings, "Settings")] {
+                        for (tb, name) in [(Tab::Guide, "How it works"), (Tab::News, "What's new"), (Tab::Settings, "Settings"), (Tab::Sent, "Sent to AI")] {
                             if ui.selectable_label(tab == tb, name).clicked() {
                                 self.open = Some(tb);
                             }
@@ -144,6 +150,7 @@ impl Panel {
                                 Tab::Guide => self.guide(ui, sh, t),
                                 Tab::News => self.news(ui, t),
                                 Tab::Settings => self.settings(ui, sh, t, hotkey_errors),
+                                Tab::Sent => self.sent_tab(ui, sh, t),
                             }
                             ui.add_space(12.0);
                         }
@@ -235,6 +242,98 @@ impl Panel {
             ui.label(format!("HTTP clients: http://127.0.0.1:{}/mcp with header Authorization: Bearer <portal token>", sh.port));
             ui.label(RichText::new("Then ask it to \"set up portal\". It can walk you through every setting.").color(t.text_weak));
         });
+    }
+
+    fn sent_tab(&mut self, ui: &mut Ui, sh: &Arc<Shared>, t: &Theme) {
+        let old = sh.cfg();
+        let mut c = old.clone();
+        card(ui, t, |ui| {
+            ui.checkbox(&mut c.log.enabled, RichText::new("Keep a copy of everything sent to AI").strong());
+            ui.label(RichText::new(
+                "Each image and text portal sends to an agent, exactly as sent: already filtered, so hidden things stay hidden. \
+                 Stored only on this Mac, in portal's settings folder.").color(t.text_weak));
+            ui.add(egui::Slider::new(&mut c.log.keep_days, 1..=30).text("keep (days)"));
+            ui.add(egui::Slider::new(&mut c.log.max_mb, 50..=2000).text("at most (MB)"));
+        });
+        if c != old {
+            sh.apply_config(c.clone());
+        }
+        let stale = self.sent.as_ref().is_none_or(|(at, _, _)| at.elapsed().as_secs_f32() > 3.0);
+        if stale {
+            self.sent = Some((std::time::Instant::now(), crate::sentlog::list(100), crate::sentlog::size()));
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(3));
+        let (_, entries, bytes) = self.sent.clone().unwrap_or_else(|| (std::time::Instant::now(), vec![], 0));
+        ui.horizontal(|ui| {
+            ui.label(format!("{} shown · uses {:.1} MB", entries.len(), bytes as f64 / 1_048_576.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.clear_armed {
+                    if ui.button("Really clear everything").clicked() {
+                        crate::sentlog::clear();
+                        self.sent = None;
+                        self.sent_tex.clear();
+                        self.clear_armed = false;
+                    }
+                    if ui.small_button("Cancel").clicked() {
+                        self.clear_armed = false;
+                    }
+                } else if ui.add_enabled(!entries.is_empty(), egui::Button::new("Clear")).clicked() {
+                    self.clear_armed = true;
+                }
+            });
+        });
+        if entries.is_empty() {
+            ui.label(RichText::new(if c.log.enabled { "Nothing sent yet." } else { "The log is off." }).color(t.text_weak));
+        }
+        let dir = crate::sentlog::dir();
+        for (i, e) in entries.iter().enumerate() {
+            card(ui, t, |ui| {
+                let what = if e.error {
+                    "error (not kept)".to_string()
+                } else {
+                    let mut parts = vec![];
+                    if !e.images.is_empty() {
+                        parts.push(format!("{} image{}", e.images.len(), if e.images.len() == 1 { "" } else { "s" }));
+                    }
+                    if !e.text.is_empty() {
+                        parts.push("text".into());
+                    }
+                    parts.join(" + ")
+                };
+                let who = if e.client.is_empty() { "agent" } else { &e.client };
+                let id = ui.make_persistent_id(("sent", i, &e.time, &e.tool));
+                egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+                    .show_header(ui, |ui| {
+                        ui.label(RichText::new(&e.time[e.time.len().saturating_sub(8)..]).monospace());
+                        ui.label(RichText::new(&e.tool).strong());
+                        ui.label(RichText::new(format!("{who} · {what}")).color(t.text_weak));
+                    })
+                    .body(|ui| {
+                        for name in &e.images {
+                            let tex = self.sent_tex.entry(name.clone()).or_insert_with(|| {
+                                let img = image::open(dir.join(name)).ok()?.to_rgba8();
+                                let size = [img.width() as usize, img.height() as usize];
+                                let ci = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+                                Some(ui.ctx().load_texture(format!("sent-{name}"), ci, egui::TextureOptions::LINEAR))
+                            });
+                            match tex {
+                                Some(tex) => {
+                                    let w = ui.available_width();
+                                    let sz = tex.resolution_vec2();
+                                    ui.add(egui::Image::new(&*tex).fit_to_exact_size(egui::vec2(w, w * sz.y / sz.x.max(1.0))));
+                                }
+                                None => {
+                                    ui.label(RichText::new("image removed by the size or age limit").color(t.text_weak));
+                                }
+                            }
+                        }
+                        for tx in &e.text {
+                            let short: String = tx.chars().take(3000).collect();
+                            ui.add(egui::Label::new(RichText::new(short).monospace().size(12.0)).wrap());
+                        }
+                    });
+            });
+        }
     }
 
     fn news(&mut self, ui: &mut Ui, t: &Theme) {

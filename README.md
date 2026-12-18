@@ -86,6 +86,10 @@ portal can also listen, so your agent knows what you just said as well as what's
 - While you're dark, the mic stays on and your speech is still turned into text on your machine, so portal can hear "portal, I'm back". That text is dropped as soon as it's checked. It isn't kept or sent. To turn the mic off completely, turn Listen off (the hotkey or Settings).
 - Agent tools: `listen` (what you said recently) and `wait_for_speech`.
 
+## Sent to AI log
+
+To check exactly what your agent got, tick **Keep a copy of everything sent to AI** in the panel's **Sent to AI** tab. From then on portal keeps each image and text it sends to an agent, as sent: already filtered, so hidden things stay hidden. Each entry shows the time, the tool and which agent asked. The log is off by default and stays on your machine (in portal's settings folder, under `sent/`). It keeps 3 days or 200 MB, oldest first, and **Clear** wipes it. An agent can't turn it on or keep it longer without your Allow.
+
 ## Screenshots
 
 portal also replaces a basic screenshot tool:
