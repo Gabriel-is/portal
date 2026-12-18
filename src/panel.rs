@@ -229,9 +229,7 @@ impl Panel {
             // Copy button on the label's row and let the command wrap below it.
             ui.horizontal(|ui| {
                 ui.label("Claude Code:");
-                if ui.small_button("Copy").clicked() {
-                    ui.ctx().copy_text(add.clone());
-                }
+                copy_button(ui, "Copy", &add);
             });
             ui.add(egui::Label::new(RichText::new(&add).code()).wrap());
             ui.label(format!("HTTP clients: http://127.0.0.1:{}/mcp with header Authorization: Bearer <portal token>", sh.port));
@@ -612,5 +610,21 @@ mod tests {
     fn this_version_has_release_notes() {
         assert!(super::changelog().iter().any(|(v, items)| *v == super::VERSION && !items.is_empty()),
             "add a CHANGELOG.md entry for {}", super::VERSION);
+    }
+}
+
+/// A copy button that works from Portal's child windows (egui's own copy can be lost there,
+/// so this writes the pasteboard directly) and reads "Copied!" for 1.5 s after a press.
+pub(crate) fn copy_button(ui: &mut Ui, label: &str, text: &str) {
+    let id = ui.make_persistent_id(("copied", label));
+    let now = ui.input(|i| i.time);
+    let at: f64 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(f64::NEG_INFINITY);
+    let fresh = now - at < 1.5;
+    if ui.button(if fresh { "Copied!" } else { label }).clicked() {
+        crate::snip::copy_path_text(ui.ctx(), text);
+        ui.ctx().data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(1600));
+    } else if fresh {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(1.5 - (now - at)));
     }
 }

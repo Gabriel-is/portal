@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.7
+
+- **Copy buttons work and say so.** The Copy button for the Claude Code command in "How it works", and "Copy results" on a checklist, now put the text on the clipboard every time and read "Copied!" for a moment afterwards.
+
 ## 0.8.6
 
 - **Portal lives in the menu bar, not the Dock.** On a Mac, portal no longer has a Dock icon, so its note card, marks and other windows can't make the Dock jump while an agent works. The eye in the menu bar shows whether portal is watching, and its menu has Start/Stop watching, Show/Hide the frame, Settings and Quit.

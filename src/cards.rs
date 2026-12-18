@@ -76,9 +76,7 @@ pub fn show(ctx: &egui::Context, sh: &Shared, t: &Theme) {
                         close = true;
                     }
                     if let Some(c) = &cards.checklist {
-                        if ui.button("Copy results").clicked() {
-                            ctx.copy_text(report(&c.title, &c.steps));
-                        }
+                        crate::panel::copy_button(ui, "Copy results", &report(&c.title, &c.steps));
                     }
                 });
             });
