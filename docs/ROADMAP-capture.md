@@ -270,6 +270,23 @@ Let an agent watch the real world, not just the screen: watch you cook and give 
 - **Open questions:** iOS first or cross-platform; how long the phone can stream on battery; whether on-device pose or object detection on the phone cuts tokens enough to make live feedback affordable.
 - **Bigger idea it unlocks (Gabe, 2026-12-09):** an AR app that stages dynamic scenes on real locations around you, like a battle unfolding in your actual city. Gabe has wanted this for years; the phone input layer plus an agent that understands the scene is the missing piece. Deep dive after the reset; it may become its own project built on this input layer.
 
+## Portal mobile: the agent sees and drives your phone (Gabe, 2026-12-18)
+
+Seen in a short about Stardive (github.com/DanielOu1208/stardive, Apache 2.0, iOS 27, sideloaded with Xcode): you speak, it reads the iPhone screen, numbers every button, and a model picks one and taps it. "Stop" by voice or both volume buttons halts it. It waits 3 seconds, with a Cancel button, before anything that sends, pays or deletes. The first tap comes in under 0.5 s.
+
+What Portal would add, building on "Webcam and phone inputs" above:
+- **Phone as a framed source:** the phone screen joins the frame, with the same privacy pipeline. Secrets are hidden on the device before any agent sees them, the block list covers phone apps, and frames stay in memory only.
+- **Numbered targets:** the "number every button" trick also suits the desktop: tag the controls from the accessibility tree so the agent replies "tap 12" instead of guessing coordinates. That cuts tokens and misses, and the marks work can reuse it.
+- **Driving is a separate, opt-in mode from watching:** taps need their own visible state and a hard stop (voice "stop", a hardware button), plus a countdown before send, pay or delete. Portal's rules hold: the user starts it, nothing is on by default, and money or credentials always go back to the user.
+- **Any model:** Portal stays model-agnostic (Stardive defaults to DeepSeek through OpenRouter).
+- **Open questions:** how iOS allows driving other apps (Stardive needs Developer Mode and the XCUITest route, so it can't ship on the App Store); whether Android comes first because its accessibility API allows it; reading Stardive's code before designing ours (its license is compatible).
+
+Look at later, don't build yet.
+
+## Opt-in usage data and ad-to-outcome analytics (Gabe, relayed 2026-12-18)
+
+Opt-in, redacted usage data; analytics that connect ads to outcomes; and a corpus of demonstrations. Look at later, don't build.
+
 ## Rex pane support (Gabe, 2026-12-09)
 
 Support portal with a Rex pane. Confirm what Gabe means before building; likely shapes:

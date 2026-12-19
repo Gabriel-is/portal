@@ -279,7 +279,7 @@ mod tests {
 
 /// Put text on the clipboard. On macOS write the general pasteboard directly: egui's copy
 /// can be lost when the screenshot overlay closes in the same frame.
-fn copy_path_text(ctx: &egui::Context, text: &str) {
+pub(crate) fn copy_path_text(ctx: &egui::Context, text: &str) {
     #[cfg(target_os = "macos")]
     {
         use std::io::Write;

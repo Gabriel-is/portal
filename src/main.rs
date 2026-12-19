@@ -14,7 +14,9 @@ mod ocr;
 mod panel;
 mod privacy;
 mod rex;
+mod sentlog;
 mod snip;
+mod menubar;
 mod cards;
 mod picker;
 mod annotate;
@@ -362,6 +364,18 @@ impl eframe::App for App {
         // Minimised: a shortcut brings portal back first, so its result is on screen. Before,
         // a shortcut pressed while minimised could start watching or a snip out of sight, and
         // portal looked frozen after the restore.
+        // The menu bar item (portal has no Dock icon on macOS).
+        menubar::sync(&sh, sh.is_watching(), !self.hidden);
+        if menubar::take(&menubar::QUIT) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        if menubar::take(&menubar::OPEN_SETTINGS) {
+            self.hidden = false;
+            self.panel.open = Some(panel::Tab::Settings);
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
         let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
         let wants_window = sh.toggle_requested.load(Ordering::Relaxed)
             || sh.visible_toggle_requested.load(Ordering::Relaxed)
@@ -585,19 +599,18 @@ impl eframe::App for App {
             painter.rect_stroke(full.shrink(1.5), 14.0, Stroke::new(1.0, hl), StrokeKind::Inside);
         }
         if !watching && !quiet && self.panel.open.is_none() {
-            if !want_glass {
-                painter.rect_filled(cap, 12.0, t.paused.gamma_multiply(0.12));
-            }
-            painter.text(
-                cap.center(),
-                Align2::CENTER_CENTER,
-                format!(
-                    "Paused — nothing is captured.\nDrag to move · drag an edge to resize\nWatch (or {}) to share this area",
-                    sh.watch_key()
-                ),
-                FontId::proportional(16.0),
-                t.text,
+            let msg = format!(
+                "Paused — nothing is captured.\nDrag to move · drag an edge to resize\nWatch (or {}) to share this area",
+                sh.watch_key()
             );
+            let galley = painter.layout(msg, FontId::proportional(16.0), t.text, cap.width() - 40.0);
+            let at = cap.center() - galley.size() / 2.0;
+            if !want_glass {
+                // Glass off means a clear frame: only the border and this small label, on a
+                // chip so it reads over anything. (Before, it swapped the glass for a blue tint.)
+                painter.rect_filled(Rect::from_min_size(at, galley.size()).expand2(Vec2::new(14.0, 10.0)), 10.0, t.popup.gamma_multiply(0.92));
+            }
+            painter.galley(at, galley, t.text);
         }
 
         let ring = cap.expand(border / 2.0 + 1.0);
@@ -998,7 +1011,13 @@ impl eframe::App for App {
         // Marks placed by the agent (point, draw, annotate show:true): each kind drawn as
         // annotate draws it, stroking in over ~0.45 s and fading out over the last 0.8 s.
         let now = std::time::Instant::now();
-        let markers: Vec<state::Marker> = sh.overlay.lock().unwrap().markers.clone();
+        let markers: Vec<state::Marker> = {
+            let mut ov = sh.overlay.lock().unwrap();
+            // Capture prunes these only while watching; without this an expired mark kept
+            // the overlay repainting at 60 fps forever.
+            ov.markers.retain(|m| m.until > now);
+            ov.markers.clone()
+        };
         let mut animating = false;
         let mut numbers = 0;
         let at = |fx: f32, fy: f32| Pos2::new(cap.min.x + fx * cap.width(), cap.min.y + fy * cap.height());

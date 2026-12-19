@@ -185,6 +185,9 @@ fn dispatch(msg: &Value, shared: &Shared) -> Option<Value> {
     let result: Result<Value, (i64, String)> = match method {
         "initialize" => {
             let v = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_DEFAULT);
+            if let Some(n) = params.pointer("/clientInfo/name").and_then(Value::as_str) {
+                *shared.client.lock().unwrap() = n.chars().take(60).collect();
+            }
             Ok(json!({
                 "protocolVersion": v,
                 "capabilities": {"tools": {"listChanged": false}, "prompts": {"listChanged": false}, "resources": {"listChanged": false}},
@@ -200,6 +203,8 @@ fn dispatch(msg: &Value, shared: &Shared) -> Option<Value> {
             let mut out = call(name, &args, shared);
             account(shared, &out);
             strip(&mut out);
+            let client = shared.client.lock().unwrap().clone();
+            crate::sentlog::record(&shared.cfg(), &client, name, &out);
             Ok(out)
         }
         "resources/list" => Ok(json!({"resources": [

@@ -1,6 +1,8 @@
 # Wave 3 design (0.9): sent-to-AI log, hide overrides, draw mode, GIF/video
 
-**Status: awaiting Gabe's approval** (each question now has a recommended answer, below). Nothing here is built yet. Written 2026-12-16 from roadmap sections 1e, 3, 4 and 4c. Answer the questions under each feature (a one-word answer is fine) and say "approved", and the next session builds it in the order below, one small bite at a time, with a version bump and a test round per bite.
+**Status: approved (Gabe, 2026-12-18): Q1–Q12 as recommended, build order as recommended, starting with F1.** F1, F2 and S1 (the `draw` tool) shipped in 0.8.5. 1. Sent-to-AI log is built in 0.8.8 (the hidden-area outlines on logged images are still to do). Next: 2. Hide overrides, then 3–4, one small bite at a time, with a version bump and a test round per bite. Written 2026-12-16 from roadmap sections 1e, 3, 4 and 4c.
+
+**Trial-session feedback: pending.** Gabe gave it in another session; it isn't recorded here yet.
 
 ## Approve in two minutes
 
@@ -120,7 +122,7 @@ Overrides are listed in Settings → Privacy, each with a Remove button.
   - a **delta de-duplicator** for providers that resend text on retry;
   - error messages with **keys redacted**.
 
-## Learned from Freefall (lab, 2026-12-17) — awaiting Gabe
+## Learned from Freefall (lab, 2026-12-17) — approved 2026-12-18
 
 Evidence: `lab/freefall/FINDING.md` (branch `lab/freefall`). Freefall's source was read; it was **not run**, pending Gabe's OK. portal was measured on a stand-in screen. A mark appears **within one frame** of the `annotate`/`point` call (the call itself takes 0.7–4 ms). A filtered look at a Retina frame takes 408 ms. The wait users feel is the agent's model.
 
@@ -128,8 +130,8 @@ Evidence: `lab/freefall/FINDING.md` (branch `lab/freefall`). Freefall's source w
 
 | # | Upgrade | Recommendation |
 |---|---|---|
-| F1 | **Fix the live overlay so it draws what `annotate` says.** Today an arrow shows as a ring at its tip, a circle as a box, text as a ring, all in one colour. | **Do first** (small, 1–2 days). Draw lines with heads, ellipses, highlights, text and numbers, each in its own colour, with `seconds`. Use the same `Mark` type as the PNG. |
-| F2 | **Stroke-in and fade**, as Freefall does: fade in 0.15 s, draw over ~0.45 s with ease-out, fade out 0.8 s. Repaint at 60 fps only while animating. | Yes, with F1. |
+| F1 | **Fix the live overlay so it draws what `annotate` says.** Today an arrow shows as a ring at its tip, a circle as a box, text as a ring, all in one colour. | **Done in 0.8.5.** Was: do first (small, 1–2 days). Draw lines with heads, ellipses, highlights, text and numbers, each in its own colour, with `seconds`. Use the same `Mark` type as the PNG. |
+| F2 | **Stroke-in and fade**, as Freefall does: fade in 0.15 s, draw over ~0.45 s with ease-out, fade out 0.8 s. Repaint at 60 fps only while animating. | **Done in 0.8.5.** |
 | F3 | **Draw outside the frame.** Add a click-through overlay panel per display (non-activating NSPanel, level just under screenSaver, `canJoinAllSpaces \| stationary \| fullScreenAuxiliary \| ignoresCycle`, excluded from capture), so the agent can point at the Dock, a menu or another monitor. | Yes, in draw mode (part 3). Marks outside the frame need the agent to see there too, so start with the frame plus any watched windows. |
 | F4 | **Accessibility targets.** List the actionable elements in the frame as `#1…#150` (role, name, frame), so `point #12 "Save"` lands on the real button. Re-check an element before drawing on it, as Freefall does. | Yes. It's also the base for clicking, if that's ever wanted. Skip elements of blocked apps and password fields, and show names as untrusted text. |
 | F5 | **Click a mark to dismiss it**, and a "clear marks" hotkey. | Yes, small. |
@@ -138,7 +140,7 @@ Evidence: `lab/freefall/FINDING.md` (branch `lab/freefall`). Freefall's source w
 
 | # | Upgrade | Recommendation |
 |---|---|---|
-| S1 | **Draw while the reply streams.** MCP tool calls arrive whole, so an outside agent can't stream marks. Add a `draw` tool that takes a few marks and returns at once, and tell agents (in the server instructions) to call it early and often rather than one big `annotate` at the end. | Yes: cheap, and it works with every agent. |
+| S1 | **Draw while the reply streams.** MCP tool calls arrive whole, so an outside agent can't stream marks. Add a `draw` tool that takes a few marks and returns at once, and tell agents (in the server instructions) to call it early and often rather than one big `annotate` at the end. | **Done in 0.8.5** (`draw` tool). |
 | S2 | **Only send changed frames**, downscaled (Freefall: long edge 1280, JPEG 0.7, ≤ 4 fps, plus a 1 s heartbeat). portal already skips unchanged frames and re-reads only changed OCR tiles (0.8.3). | Keep portal's way. Consider a 1280 default for `max_edge` on Retina; the OCR filter still reads full resolution. |
 | S3 | **A built-in loop for voice → draw** ("portal, circle the Save button"), using a local or fast provider and Listen, without an outside agent. That's where Freefall's ~1.2 s comes from. | Later (wave 4). It needs the provider interface above. |
 | S4 | **A local fast path** for asks that need no model ("clear", "hide the frame"). | Already there for voice phrases; extend it with S3. |
@@ -157,8 +159,8 @@ These came from the open-source audit (2026-12-16) and from a launch review. Not
 
 | # | Question | Recommendation |
 |---|---|---|
-| G1 | **Create the GitHub repo.** **Decided (Gabe, 2026-12-17): `Gabriel-is/portal`, private.** Gabe is creating it; the updater in `src/update.rs` already points there. | Set it as `origin` and push main and the feature branches once it exists. |
-| G2 | **Rewrite git history to fix the author identity?** All commits use `<user>@<host>.local` (a local username and hostname), as a real name, "portal" or "porthole". | **Can wait (Gabe, 2026-12-17):** the repo is private, so only when Gabe asks, before it goes public: a one-time `git filter-repo --mailmap` to `Gabriel-is <211889516+Gabriel-is@users.noreply.github.com>`, and set that identity in this repo's git config. I didn't rewrite anything. |
+| G1 | **Create the GitHub repo.** | **Done (2026-12-18):** https://github.com/Gabriel-is/portal is **public**, default branch `main`, with tags v0.5.0–v0.8.5 and the v0.8.5 release downloads. Lab branches stay local. |
+| G2 | **Rewrite git history to fix the author identity.** | **Done:** every commit's author is `Gabriel-is <211889516+Gabriel-is@users.noreply.github.com>`, and that identity is set in this repo's git config. A second rewrite (2026-12-18) escaped the fake test secrets with `\x` escapes so push protection accepts them. Backups of the old history: `~/code/portal-pre-rewrite.bundle` and `~/code/portal-pre-fakes.bundle`. |
 | G3a | **The name.** **Decided (Gabe, 2026-12-17): it stays Portal.** His reason: there's no other portal that does this. The app, crate, MCP server, bundle ID and updater repo (`Gabriel-is/portal`) already say portal; only the local folder is `porthole`. | Done. No rename. |
 | G4 | **License model.** Your decision log says AGPL-3.0 for every personal project, so portal is now AGPL-3.0-only (done). The launch review suggests open core: the overlay, MCP and all redaction free, with paid conveniences. | Both work, since you hold all the copyright: AGPL for the public code, plus a commercial licence for paid tiers later if you want. **Never paywall redaction** (The launch review's point, and it's right). The sent-to-AI log should stay free too, because it's a safety feature, even though The launch review lists an audit log under Team. |
 | G5 | **Launch prep.** The launch review's list: a signed and notarized build, a 30-second demo GIF of a key being blacked out, MCP registry listings, Show HN framed on security, and never the same week as Scrub. | Notarizing needs the paid Developer ID, which is already waiting on you. The demo GIF can be made from stand-ins with `examples/leak_image.rs`. |

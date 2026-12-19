@@ -86,7 +86,8 @@ def main():
     os.makedirs(cfgdir)
     version = next(l.split('"')[1] for l in open(os.path.join(ROOT, "Cargo.toml")) if l.startswith("version"))
     # Skip the first-run guide and "what's new", which pause watching while open.
-    json.dump({"ui": {"onboarded": True, "seen_version": version}}, open(os.path.join(cfgdir, "config.json"), "w"))
+    # The Sent-to-AI log is on, as if the user had ticked it in Settings.
+    json.dump({"ui": {"onboarded": True, "seen_version": version}, "log": {"enabled": True}}, open(os.path.join(cfgdir, "config.json"), "w"))
     leak = os.path.join(work, "leak.png")
     calm = os.path.join(work, "calm.png")
     screen = os.path.join(work, "screen.png")
@@ -124,6 +125,19 @@ def main():
     check("4. fake secrets are hidden from the agent", not any(f in text for f in fake), [f for f in fake if f in text])
     check("4. the agent is told areas were hidden", "REDACTED" in text or "hidden" in text.lower(), text[:200])
     check("4. normal text stays readable", "normal sentence" in text, text[:200])
+
+    # Sent-to-AI log: what went out is on disk, already filtered
+    call("look")
+    sent = os.path.join(cfgdir, "sent")
+    logs = [f for f in os.listdir(sent) if f.endswith(".jsonl")] if os.path.isdir(sent) else []
+    lines = [json.loads(l) for f in logs for l in open(os.path.join(sent, f))]
+    check("log keeps each call with its tool", any(l["tool"] == "look" for l in lines), [l["tool"] for l in lines][:5])
+    check("log keeps the images that were sent", any(l["images"] and os.path.exists(os.path.join(sent, l["images"][0])) for l in lines), "")
+    logged = " ".join(t for l in lines for t in l["text"])
+    check("log holds no fake secret", not any(f in logged for f in fake), [f for f in fake if f in logged])
+    t, _ = call("set_config", {"changes": {"log": {"keep_days": 30}}}, timeout=3)
+    c, _ = call("get_config")
+    check("an agent keeping the log longer waits for Allow", '"keep_days":3' in c.replace(" ", ""), t[:160])
 
     # Draw: marks go on screen at once and kinds are accepted; clear removes them
     import time as _t

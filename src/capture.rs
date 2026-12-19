@@ -109,7 +109,7 @@ fn run(shared: Arc<Shared>) {
     loop {
         if last_sweep.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
             let c = shared.cfg();
-            let n = crate::snip::sweep(&c.shots.dir(), c.shots.expire_days) + crate::snip::sweep(&crate::snip::private_dir(&c), 1);
+            let n = crate::snip::sweep(&c.shots.dir(), c.shots.expire_days) + crate::snip::sweep(&crate::snip::private_dir(&c), 1) + crate::sentlog::sweep(&c);
             if n > 0 {
                 eprintln!("portal: removed {n} expired capture(s)");
             }
