@@ -154,6 +154,34 @@ def main():
     call("clear_overlay")
     check("clear_overlay removes the marks", status()["marks_on_screen"] == 0, status()["marks_on_screen"])
 
+    # Annotate: a copy of the frame with marks is saved in the user's screenshot folder,
+    # labels with arrows included; only portal screenshots can be a source.
+    def saved(t):
+        p = t.strip().splitlines()[0] if t.strip() else ""
+        return p if p.startswith(home) and os.path.isfile(p) else None
+    def is_image(p):
+        head = open(p, "rb").read(4)
+        return head.startswith(b"\x89PNG") or head.startswith(b"\xff\xd8")
+    t, _ = call("save_frame")
+    shot = saved(t)
+    check("save_frame saves the frame in the user's folder", shot is not None and is_image(shot), t[:160])
+    t, _ = call("annotate", {"marks": [
+        {"type": "box", "x": 20, "y": 20, "w": 160, "h": 60, "text": "<- back, next -> \u2190 \u2713"},
+        {"type": "number", "x": 300, "y": 60}, {"type": "text", "x": 40, "y": 300, "text": "note"}]})
+    ann = saved(t)
+    check("annotate saves a marked copy of the frame", ann is not None and is_image(ann) and "_annotated" in ann, t[:160])
+    check("the annotated copy differs from the plain frame", ann is not None and shot is not None and open(ann, "rb").read() != open(shot, "rb").read(), "")
+    if ann:
+        logged = open(ann, "rb").read()
+        check("the annotated copy holds no fake secret as text", not any(f.encode() in logged for f in fake), "")
+    t, _ = call("annotate", {"source": shot or "", "marks": [{"type": "circle", "x": 50, "y": 50, "w": 40, "h": 40}]})
+    check("annotate takes a portal screenshot as the source", saved(t) is not None, t[:160])
+    t, _ = call("annotate", {"source": "/etc/hosts", "marks": [{"type": "box", "x": 1, "y": 1, "w": 5, "h": 5}]})
+    check("annotate refuses files that aren't portal screenshots", saved(t) is None and "portal screenshot" in t, t[:160])
+    t, _ = call("point", {"x": 100, "y": 100, "label": "here"})
+    check("point puts a marker on screen", status()["marks_on_screen"] >= 1, t[:160])
+    call("clear_overlay")
+
     # 9. idle when nothing happens; a change is still caught
     check("9. 'watching · idle' when nothing happens", wait_until(lambda: status()["idle"], 10), status()["idle"])
     before = status()["frames_buffered"]
