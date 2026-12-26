@@ -66,7 +66,8 @@ fn plain(c: char) -> &'static str {
 /// Splits a label into runs, each drawn with the first font that has its glyphs.
 fn runs<'a>(fonts: &'a [FontRef<'a>], text: &str) -> Vec<(&'a FontRef<'a>, String)> {
     let mut out: Vec<(&FontRef, String)> = vec![];
-    for c in text.chars() {
+    // Zero-width joiners and emoji variation selectors draw nothing; don't turn them into "?".
+    for c in text.chars().filter(|c| !matches!(c, '\u{200B}'..='\u{200D}' | '\u{FE0E}' | '\u{FE0F}')) {
         let pick = fonts.iter().position(|f| c.is_whitespace() || f.glyph_id(c).0 != 0);
         let (fi, piece) = match pick {
             Some(i) => (i, c.to_string()),
@@ -198,6 +199,11 @@ mod tests {
         // 2026-12-17: "←" in a label drew as an empty box (Ubuntu-Light has no arrows).
         use ab_glyph::Font;
         let fonts: Vec<ab_glyph::FontRef> = super::font_bytes().iter().map(|b| ab_glyph::FontRef::try_from_slice(b).unwrap()).collect();
+        assert_eq!(fonts.len(), 2, "Ubuntu-Light and Hack both load");
+        let drawn: String = super::runs(&fonts, "\u{2190} back").into_iter().map(|(_, s)| s).collect();
+        assert_eq!(drawn, "\u{2190} back", "the arrow is drawn, not spelled");
+        let emoji: String = super::runs(&fonts, "next \u{2192}\u{FE0F}").into_iter().map(|(_, s)| s).collect();
+        assert_eq!(emoji, "next \u{2192}", "a variation selector adds no stray ?");
         for (f, s) in super::runs(&fonts, "← back · next → ✓") {
             for c in s.chars().filter(|c| !c.is_whitespace()) {
                 assert_ne!(f.glyph_id(c).0, 0, "{c:?} has no glyph in its run {s:?}");
