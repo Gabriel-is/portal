@@ -795,13 +795,15 @@ fn spread_blocked(lines: &[ocr::Line], blocked: &mut [bool], windows: &[(u32, u3
         let (px, py) = (l.x + 1.0, l.y + l.h / 2.0);
         windows.iter().position(|r| px >= r.0 as f32 && px < r.2 as f32 && py >= r.1 as f32 && py < r.3 as f32)
     };
-    let heads: Vec<usize> = (0..lines.len()).filter(|&i| blocked[i]).collect();
-    for i in heads {
+    // A hidden row can head a list of its own (a sub-list chained under it), as before.
+    let mut heads: Vec<usize> = (0..lines.len()).filter(|&i| blocked[i]).collect();
+    while let Some(i) = heads.pop() {
         let head = &lines[i];
         let win = window_of(head);
         // Children start at the heading's left edge or indented a little under it. OCR can
         // merge a heading with text across a narrow gap, so the heading's width says nothing.
-        let (lo, hi) = (head.x - 3.0 * head.h, head.x + (6.0 * head.h).min(head.w));
+        // At least 3 line heights in, as the old rule allowed, even under a short heading.
+        let (lo, hi) = (head.x - 3.0 * head.h, head.x + (3.0 * head.h).max((6.0 * head.h).min(head.w)));
         let mut last = head.y + head.h;
         let mut below: Vec<usize> = (0..lines.len()).filter(|&j| lines[j].y > head.y + head.h * 0.5).collect();
         below.sort_by(|&a, &b| lines[a].y.total_cmp(&lines[b].y));
@@ -813,7 +815,10 @@ fn spread_blocked(lines: &[ocr::Line], blocked: &mut [bool], windows: &[(u32, u3
             if l.y - last > 2.2 * head.h.max(l.h) {
                 break;
             }
-            blocked[j] = true;
+            if !blocked[j] {
+                blocked[j] = true;
+                heads.push(j);
+            }
             last = last.max(l.y + l.h);
         }
     }
@@ -856,6 +861,25 @@ mod spread_tests {
         let mut blocked = vec![true, false, false];
         spread_blocked(&lines, &mut blocked, &[]);
         assert_eq!(blocked, vec![true, true, false]);
+    }
+
+    #[test]
+    fn a_short_heading_still_hides_rows_indented_under_it() {
+        // "Gabe" is narrower than 3 line heights; its rows are indented past its width.
+        let lines = vec![line("Gabe", 10.0, 100.0, 30.0), line("chat one", 40.0, 120.0, 80.0), line("chat two", 40.0, 140.0, 80.0)];
+        let mut blocked = vec![true, false, false];
+        spread_blocked(&lines, &mut blocked, &[]);
+        assert_eq!(blocked, vec![true, true, true]);
+    }
+
+    #[test]
+    fn a_hidden_row_hides_the_sub_list_under_it() {
+        // Heading at x 10, a row at 22, its sub-list at 100: beyond the heading's reach,
+        // within the row's.
+        let lines = vec![line("work mini", 10.0, 100.0, 70.0), line("project", 22.0, 120.0, 60.0), line("deep item", 70.0, 140.0, 80.0), line("deeper", 100.0, 160.0, 80.0)];
+        let mut blocked = vec![true, false, false, false];
+        spread_blocked(&lines, &mut blocked, &[]);
+        assert_eq!(blocked, vec![true, true, true, true]);
     }
 }
 
