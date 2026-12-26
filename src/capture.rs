@@ -864,6 +864,16 @@ mod spread_tests {
     }
 
     #[test]
+    fn a_line_in_the_column_but_in_another_window_stays_visible() {
+        // A window overlapping the sidebar's column (a dialog, a pane): same x, different window.
+        let lines = vec![line("work mini", 10.0, 100.0, 70.0), line("session", 22.0, 120.0, 60.0), line("dialog text", 30.0, 140.0, 80.0)];
+        let windows = [(0, 135, 400, 300), (0, 0, 180, 900)];
+        let mut blocked = vec![true, false, false];
+        spread_blocked(&lines, &mut blocked, &windows);
+        assert_eq!(blocked, vec![true, true, false]);
+    }
+
+    #[test]
     fn a_short_heading_still_hides_rows_indented_under_it() {
         // "Gabe" is narrower than 3 line heights; its rows are indented past its width.
         let lines = vec![line("Gabe", 10.0, 100.0, 30.0), line("chat one", 40.0, 120.0, 80.0), line("chat two", 40.0, 140.0, 80.0)];
