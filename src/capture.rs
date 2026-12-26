@@ -865,3 +865,46 @@ mod deadline_tests {
         assert_eq!(with_deadline(&SLOT, || Ok(3)), Ok(3));
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod redact_tests {
+    use super::*;
+    use ab_glyph::{FontRef, PxScale};
+
+    /// Share of dark pixels in a band, so a test can tell a black bar from a line of text.
+    fn dark(img: &RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32) -> f32 {
+        let mut n = 0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                n += (img.get_pixel(x, y)[0] < 40) as u32;
+            }
+        }
+        n as f32 / ((x1 - x0) * (y1 - y0)) as f32
+    }
+
+    #[test]
+    fn secrets_are_blacked_out_and_the_rest_stays_readable() {
+        let defs = eframe::egui::FontDefinitions::default();
+        let bytes = (*defs.font_data["Hack"].font).as_ref().to_vec();
+        let font = FontRef::try_from_slice(&bytes).unwrap();
+        let mut img = RgbaImage::from_pixel(1400, 400, image::Rgba([250, 250, 250, 255]));
+        let mut put = |x: i32, y: i32, t: &str| imageproc::drawing::draw_text_mut(&mut img, image::Rgba([20, 20, 20, 255]), x, y, PxScale::from(22.0), &font, t);
+        // A sidebar (x < 300) with a blocked heading and its list; a pane beside it.
+        put(20, 40, "work mini");
+        put(20, 75, "acme-billing");
+        put(20, 110, "deploy-tools");
+        put(340, 40, concat!("STRIPE_KEY=sk", "\x5flive_51HxFakeFakeFake0123456789"));
+        put(340, 110, "a normal sentence that should stay readable");
+        put(340, 180, "the pane beside the sidebar keeps its text");
+        let mut cfg = crate::config::Config::default();
+        cfg.privacy.blocked_title_words.push("work mini".into());
+        let det = privacy::Detector::new(&cfg.privacy);
+        let r = redact_secrets(&mut img, &cfg, &det, &[(0, 0, 300, 400), (320, 0, 1400, 400)]).expect("ocr");
+        assert!(r.lines >= 4, "hid {} lines: {:?}", r.lines, r.text);
+        assert!(dark(&img, 30, 45, 200, 60) > 0.6, "blocked heading is a bar");
+        assert!(dark(&img, 30, 115, 200, 130) > 0.6, "the list under it is hidden too");
+        assert!(dark(&img, 350, 45, 900, 60) > 0.6, "the fake key is a bar");
+        assert!(dark(&img, 350, 115, 900, 130) < 0.3, "a normal sentence stays readable");
+        assert!(dark(&img, 350, 185, 900, 200) < 0.3, "the pane beside the sidebar is untouched");
+    }
+}

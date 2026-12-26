@@ -206,5 +206,34 @@ mod tests {
         let joined: String = super::runs(&fonts, "done ✓").into_iter().map(|(_, s)| s).collect();
         assert_eq!(joined, "done ok");
     }
+
+    #[test]
+    fn parse_checks_the_mark_list() {
+        use serde_json::json;
+        assert!(super::parse(&json!([])).is_err(), "no marks");
+        assert!(super::parse(&json!("box")).is_err(), "not a list");
+        let many: Vec<_> = (0..51).map(|_| json!({"type": "box"})).collect();
+        assert!(super::parse(&json!(many)).is_err(), "over 50");
+        let m = super::parse(&json!([{"x": 5, "text": "x".repeat(500)}, {"type": "box", "color": "#30D158"}])).unwrap();
+        assert_eq!(m[0].kind, "box", "box is the default kind");
+        assert_eq!(m[0].text.chars().count(), 120, "labels are capped");
+        assert_eq!(m[0].color, image::Rgba([255, 69, 58, 255]), "red by default");
+        assert_eq!(m[1].color, image::Rgba([0x30, 0xD1, 0x58, 255]));
+    }
+
+    #[test]
+    fn marks_off_the_image_or_degenerate_dont_panic() {
+        let mut img = image::RgbaImage::from_pixel(120, 80, image::Rgba([30, 30, 30, 255]));
+        let marks = super::parse(&serde_json::json!([
+            {"type": "box", "x": -50, "y": -50, "w": 10000, "h": 10000, "text": "huge"},
+            {"type": "blur", "x": 115, "y": 75, "w": 500, "h": 500},
+            {"type": "highlight", "x": 200, "y": 200, "w": 50, "h": 50},
+            {"type": "arrow", "x": 10, "y": 10, "x2": 10, "y2": 10},
+            {"type": "circle", "x": 60, "y": 40, "w": 0, "h": 0},
+            {"type": "number", "x": 0, "y": 0, "text": "12"},
+            {"type": "text", "x": 119, "y": 79, "text": "edge \u{2190}"}
+        ])).unwrap();
+        super::render(&mut img, &marks);
+    }
 }
 

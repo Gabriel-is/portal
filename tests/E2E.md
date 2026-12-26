@@ -15,6 +15,9 @@
 | Blocked apps | A blocked app's window is reported as hidden, not by name |
 | Pause | Pause stops watching. No tool lets an agent start watching |
 | 2. While paused | The setting is accepted (how it looks is manual) |
+| Annotate and save | save_frame and annotate save into the user's folder, the marked copy differs from the frame, a portal screenshot can be the source, other files are refused, point puts a marker on screen |
+
+CI runs this on every PR (`e2e` job in `.github/workflows/ci.yml`).
 
 ## Still needs eyes (Gabe's short list)
 
