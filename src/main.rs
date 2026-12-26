@@ -240,6 +240,10 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let _ = shared.egui_ctx.set(cc.egui_ctx.clone());
+            // Ubuntu-Light has no arrows; Hack (already bundled for monospace) does.
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(1, "Hack".into());
+            cc.egui_ctx.set_fonts(fonts);
             if watch {
                 shared.watching.store(true, Ordering::Relaxed);
             }
