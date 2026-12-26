@@ -591,27 +591,7 @@ pub fn redact_secrets(img: &mut RgbaImage, cfg: &crate::config::Config, det: &pr
         words.iter().any(|w| t.contains(w.as_str()))
     };
     let mut blocked: Vec<bool> = lines.iter().map(|l| blocked_text(l)).collect();
-    // A blocked heading (e.g. a work account name) also hides the list under it: lines in the same
-    // column that follow without a big gap. Errs on the side of hiding.
-    for i in 0..lines.len() {
-        if !blocked[i] {
-            continue;
-        }
-        let head = &lines[i];
-        let mut last = head.y + head.h;
-        let mut below: Vec<usize> = (0..lines.len()).filter(|&j| lines[j].y > head.y + head.h * 0.5).collect();
-        below.sort_by(|&a, &b| lines[a].y.total_cmp(&lines[b].y));
-        for j in below {
-            let l = &lines[j];
-            if l.y - last > 2.2 * head.h.max(l.h) {
-                break;
-            }
-            if (l.x - head.x).abs() <= 3.0 * head.h || (l.x > head.x && l.x < head.x + head.w) {
-                blocked[j] = true;
-                last = last.max(l.y + l.h);
-            }
-        }
-    }
+    spread_blocked(&lines, &mut blocked, windows);
     let rule: Vec<Option<&'static str>> = lines
         .iter()
         .enumerate()
@@ -805,6 +785,78 @@ pub fn hidden_areas(before: &RgbaImage, after: &RgbaImage) -> Vec<[f32; 4]> {
             [x0 / fw, y0 / fh, (x1 - x0) / fw, (y1 - y0) / fh]
         })
         .collect()
+}
+
+/// A blocked heading (e.g. a work account name) also hides the list under it: lines in the same
+/// column that follow without a big gap. Errs on the side of hiding, but stays in the heading's
+/// own column and window: a blocked sidebar row must not black out the pane beside it.
+fn spread_blocked(lines: &[ocr::Line], blocked: &mut [bool], windows: &[(u32, u32, u32, u32)]) {
+    let window_of = |l: &ocr::Line| {
+        let (px, py) = (l.x + 1.0, l.y + l.h / 2.0);
+        windows.iter().position(|r| px >= r.0 as f32 && px < r.2 as f32 && py >= r.1 as f32 && py < r.3 as f32)
+    };
+    let heads: Vec<usize> = (0..lines.len()).filter(|&i| blocked[i]).collect();
+    for i in heads {
+        let head = &lines[i];
+        let win = window_of(head);
+        // Children start at the heading's left edge or indented a little under it. OCR can
+        // merge a heading with text across a narrow gap, so the heading's width says nothing.
+        let (lo, hi) = (head.x - 3.0 * head.h, head.x + (6.0 * head.h).min(head.w));
+        let mut last = head.y + head.h;
+        let mut below: Vec<usize> = (0..lines.len()).filter(|&j| lines[j].y > head.y + head.h * 0.5).collect();
+        below.sort_by(|&a, &b| lines[a].y.total_cmp(&lines[b].y));
+        for j in below {
+            let l = &lines[j];
+            if l.x < lo || l.x > hi || window_of(l) != win {
+                continue;
+            }
+            if l.y - last > 2.2 * head.h.max(l.h) {
+                break;
+            }
+            blocked[j] = true;
+            last = last.max(l.y + l.h);
+        }
+    }
+}
+
+#[cfg(test)]
+mod spread_tests {
+    use super::*;
+
+    fn line(text: &str, x: f32, y: f32, w: f32) -> ocr::Line {
+        ocr::Line { text: text.into(), x, y, w, h: 12.0, conf: 1.0, words: vec![] }
+    }
+
+    #[test]
+    fn a_blocked_heading_hides_its_list_but_not_the_pane_beside_it() {
+        // Sidebar (x 0-180) with a blocked heading and three rows under it; a terminal pane
+        // (x 190-1100) beside it with lines on the same rows. 2026-12-17: 32 Rex lines went black.
+        let mut lines = vec![line("work mini", 10.0, 100.0, 70.0)];
+        for k in 0..3 {
+            lines.push(line("session", 22.0, 120.0 + 20.0 * k as f32, 90.0));
+        }
+        for k in 0..6 {
+            lines.push(line("terminal output", 210.0, 100.0 + 20.0 * k as f32, 600.0));
+        }
+        lines.push(line("far below", 10.0, 400.0, 60.0));
+        let windows = [(0, 0, 180, 900), (190, 0, 1100, 900)];
+        let mut blocked: Vec<bool> = lines.iter().map(|l| l.text == "work mini").collect();
+        spread_blocked(&lines, &mut blocked, &windows);
+        assert_eq!(&blocked[..4], &[true; 4], "heading and its rows are hidden");
+        assert!(blocked[4..10].iter().all(|b| !b), "the terminal pane is untouched");
+        assert!(!blocked[10], "a big gap ends the list");
+    }
+
+    #[test]
+    fn a_heading_merged_with_text_across_the_gap_still_stays_in_its_column() {
+        // With no window list, OCR read the heading and the terminal row as one wide line.
+        let mut lines = vec![line("work mini   terminal text", 10.0, 100.0, 900.0)];
+        lines.push(line("session", 22.0, 120.0, 90.0));
+        lines.push(line("terminal output", 210.0, 120.0, 600.0));
+        let mut blocked = vec![true, false, false];
+        spread_blocked(&lines, &mut blocked, &[]);
+        assert_eq!(blocked, vec![true, true, false]);
+    }
 }
 
 #[cfg(test)]
