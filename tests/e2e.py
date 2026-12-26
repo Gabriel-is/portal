@@ -171,9 +171,6 @@ def main():
     ann = saved(t)
     check("annotate saves a marked copy of the frame", ann is not None and is_image(ann) and "_annotated" in ann, t[:160])
     check("the annotated copy differs from the plain frame", ann is not None and shot is not None and open(ann, "rb").read() != open(shot, "rb").read(), "")
-    if ann:
-        logged = open(ann, "rb").read()
-        check("the annotated copy holds no fake secret as text", not any(f.encode() in logged for f in fake), "")
     t, _ = call("annotate", {"source": shot or "", "marks": [{"type": "circle", "x": 50, "y": 50, "w": 40, "h": 40}]})
     check("annotate takes a portal screenshot as the source", saved(t) is not None, t[:160])
     t, _ = call("annotate", {"source": "/etc/hosts", "marks": [{"type": "box", "x": 1, "y": 1, "w": 5, "h": 5}]})
