@@ -11,6 +11,9 @@ const W: f32 = 420.0;
 const MIN: (f32, f32) = (260.0, 120.0);
 /// See-through edge around the card, for its shadow and the resize handles.
 const EDGE: f32 = 16.0;
+/// Space between the frame and the card. More than `EDGE`, so the card's see-through margin
+/// never covers the frame's own resize edge.
+const GAP: f32 = 24.0;
 const HEADER: f32 = 46.0;
 const PAD: egui::Vec2 = egui::vec2(18.0, 16.0);
 const FADE: f32 = 0.15;
@@ -44,7 +47,32 @@ impl View {
     }
 
     fn target_h(&self, screen_h: f32) -> f32 {
-        self.user_h.unwrap_or_else(|| self.fit_h.unwrap_or(MIN.1).min(screen_h * 0.6)).max(MIN.1.min(self.fit_h.unwrap_or(MIN.1)))
+        if let Some(h) = self.user_h {
+            return h;
+        }
+        let fit = self.fit_h.unwrap_or(MIN.1);
+        // A card the user dragged isn't moved up to make room, so it scrolls sooner instead.
+        let room = match self.moved {
+            Some(((_, y), _)) if (0.0..screen_h).contains(&y) => (screen_h - y - 8.0).max(MIN.1),
+            _ => f32::INFINITY,
+        };
+        fit.min(screen_h * 0.6).min(room)
+    }
+
+    /// Where the card goes this pass. Portal picks the place until the user drags the card;
+    /// after that it's left alone until the frame moves.
+    fn position(&mut self, frame: (f32, f32, f32, f32), size: (f32, f32), screen: (f32, f32)) -> (f32, f32) {
+        let near = |a: (f32, f32)| (a.0 - frame.0).abs() < 2.0 && (a.1 - frame.1).abs() < 2.0;
+        match (self.pos, self.moved) {
+            (Some(p), Some(_)) => p,
+            (None, Some((p, f))) if near(f) => p,
+            // It stays put, except to make room for longer text. Not while the user sets the height.
+            (Some(p), None) if self.opened.is_some() => (p.0, if self.user_h.is_some() { p.1 } else { fit_y(p.1, size.1, screen.1) }),
+            _ => {
+                self.moved = None;
+                place((frame.0, frame.1, frame.2), size, screen)
+            }
+        }
     }
 
     fn reset(&mut self) {
@@ -62,7 +90,7 @@ fn ease(from: f32, to: f32, dt: f32) -> f32 {
 /// the bottom of the main screen.
 fn place(frame: (f32, f32, f32), size: (f32, f32), screen: (f32, f32)) -> (f32, f32) {
     let (x, y, w) = frame;
-    let px = if x + w + 12.0 + size.0 < screen.0 { x + w + 12.0 } else { (x - size.0 - 12.0).max(8.0) };
+    let px = if x + w + GAP + size.0 < screen.0 { x + w + GAP } else { (x - size.0 - GAP).max(8.0) };
     (px, fit_y(y, size.1, screen.1))
 }
 
@@ -185,18 +213,7 @@ pub fn show(ctx: &egui::Context, sh: &Shared, t: &Theme) {
     } else {
         v.h = ease(v.h, target, ctx.input(|i| i.stable_dt).min(0.05));
     }
-    let near = |a: (f32, f32)| (a.0 - frame.0).abs() < 2.0 && (a.1 - frame.1).abs() < 2.0;
-    // Portal picks the place until the user drags the card; after that it's left alone.
-    let pos = match (v.pos, v.moved) {
-        (Some(p), Some(_)) => p,
-        (None, Some((p, f))) if near(f) => p,
-        // It stays put, except to make room for longer text. Not while the user sets the height.
-        (Some(p), None) if v.opened.is_some() => (p.0, if v.user_h.is_some() { p.1 } else { fit_y(p.1, target, screen.1) }),
-        _ => {
-            v.moved = None;
-            place((frame.0, frame.1, frame.2), (w, target), screen)
-        }
-    };
+    let pos = v.position(frame, (w, target), screen);
     v.pos = Some(pos);
     let alpha = match (v.closing, v.opened) {
         (Some(c), _) => 1.0 - c.elapsed().as_secs_f32() / FADE,
@@ -298,7 +315,9 @@ fn draw(ui: &mut egui::Ui, sh: &Shared, t: &Theme, pass: &Pass) {
     // Body: scrolls when the card is shorter than its content.
     let body = egui::Rect::from_min_max(egui::pos2(card.min.x, bar.max.y + 1.0), card.max - egui::vec2(0.0, 2.0));
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(body));
-    let out = egui::ScrollArea::vertical().auto_shrink(false).show(&mut bui, |ui| {
+    // A new note starts at its top, wherever the last one was scrolled to.
+    let salt = if list.is_some() { None } else { note.as_ref().map(|n| (n.title.clone(), n.text.clone())) };
+    let out = egui::ScrollArea::vertical().id_salt(salt).auto_shrink(false).show(&mut bui, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(PAD.x as i8, PAD.y as i8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(c) = list.as_mut() {
@@ -492,9 +511,10 @@ mod tests {
 
     #[test]
     fn the_card_opens_beside_the_frame_and_on_the_screen() {
-        assert_eq!(place((100.0, 50.0, 500.0), (420.0, 200.0), (1440.0, 900.0)), (612.0, 50.0));
+        assert_eq!(place((100.0, 50.0, 500.0), (420.0, 200.0), (1440.0, 900.0)), (624.0, 50.0));
         // No room on the right: left of the frame. Near the bottom: moved up to fit.
-        assert_eq!(place((900.0, 800.0, 500.0), (420.0, 300.0), (1440.0, 900.0)), (468.0, 592.0));
+        assert_eq!(place((900.0, 800.0, 500.0), (420.0, 300.0), (1440.0, 900.0)), (456.0, 592.0));
+        assert!(GAP >= EDGE + 4.0, "the margin must stay clear of the frame's resize edge");
         // Another monitor above this one: its height is left alone.
         assert_eq!(place((100.0, -700.0, 500.0), (420.0, 300.0), (1440.0, 900.0)).1, -700.0);
     }
@@ -563,5 +583,55 @@ mod tests {
         let c = sh.cards.lock().unwrap();
         assert!(c.note.is_none());
         assert!(c.view.moved.is_none(), "pressing × must not start a move");
+    }
+
+    #[test]
+    fn a_dragged_card_stays_put_until_the_frame_moves() {
+        let (frame, size, screen) = ((100.0, 50.0, 500.0, 400.0), (420.0, 200.0), (1440.0, 900.0));
+        let mut v = View::default();
+        let home = v.position(frame, size, screen);
+        v.pos = Some(home);
+        v.opened = Some(Instant::now());
+        // Portal's own spot moves up for longer text, and doesn't follow the frame sideways.
+        v.pos = Some((home.0, 600.0));
+        assert_eq!(v.position((140.0, 50.0, 500.0, 400.0), (420.0, 500.0), screen), (home.0, 392.0));
+        // Dragged, closed and opened again: same place while the frame is where it was.
+        v.moved = Some(((700.0, 640.0), (100.0, 50.0)));
+        v.reset();
+        assert_eq!(v.position(frame, size, screen), (700.0, 640.0));
+        assert_eq!(v.position((300.0, 50.0, 500.0, 400.0), size, screen), place((300.0, 50.0, 500.0), size, screen));
+        assert!(v.moved.is_none());
+    }
+
+    #[test]
+    fn a_card_dragged_low_scrolls_instead_of_running_off_the_screen() {
+        let mut v = View { fit_h: Some(500.0), moved: Some(((700.0, 640.0), (0.0, 0.0))), ..Default::default() };
+        assert_eq!(v.target_h(900.0), 252.0);
+        v.moved = Some(((700.0, 100.0), (0.0, 0.0)));
+        assert_eq!(v.target_h(900.0), 500.0);
+    }
+
+    #[test]
+    fn a_new_note_starts_at_the_top() {
+        let sh = with_note(&"first\n\n".repeat(100));
+        let ctx = egui::Context::default();
+        let tops = std::cell::RefCell::new(vec![]);
+        let pass = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(W + 32.0, 400.0))), events, ..Default::default() };
+            let out = ctx.run_ui(input, |ui| draw(ui, &sh, &crate::theme::DARK, &Pass { live: true, alpha: 1.0, pos: (0.0, 0.0), frame: (0.0, 0.0), screen: (1440.0, 900.0) }));
+            // Highest text drawn, header aside: above the body once it's scrolled.
+            let top = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == "first" || t.galley.text() == "second").then_some(t.pos.y) } else { None }).fold(f32::MAX, f32::min);
+            tops.borrow_mut().push(top);
+        };
+        let at = egui::pos2(200.0, 200.0);
+        pass(vec![]);
+        pass(vec![egui::Event::PointerMoved(at)]);
+        let start = *tops.borrow().last().unwrap();
+        pass(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -300.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]);
+        for _ in 0..30 { pass(vec![]); }
+        assert!(*tops.borrow().last().unwrap() < start - 20.0, "the wheel should have scrolled the note");
+        sh.cards.lock().unwrap().note.as_mut().unwrap().text = "second\n\n".repeat(100);
+        for _ in 0..3 { pass(vec![]); }
+        assert_eq!(*tops.borrow().last().unwrap(), start);
     }
 }
