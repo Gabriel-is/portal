@@ -29,7 +29,7 @@ portal is an overlay window the user places over part of their screen. While it'
 | `status` | Is it capturing, where, any errors. |
 | `save_frame` | Save the current (filtered) frame to the user's screenshot folder; returns the path. Only while capturing. |
 | `show_checklist`, `update_checklist`, `checklist_status` | A floating checklist beside the frame, e.g. test steps. `manual`: the user ticks. `auto`: you tick pass/fail/skip/active as you watch; the user's own ticks win. |
-| `show_note`, `clear_overlay` | A short note in the same card; close everything. |
+| `show_note`, `clear_overlay` | A note in the same card, with an optional `title` and `action` (what the user should do next). Takes paragraphs, `**bold**` and `- ` bullets, and the card fits the text. Send a new note to replace the old one in place; `clear_overlay` closes everything. |
 | `draw` | Draw marks (the same kinds as `annotate`) on the user's screen right now, and return at once; nothing is saved. While you explain, call it early and often with a few marks each, so the user sees them as you talk. `clear_overlay` removes them. |
 | `annotate` | Boxes, arrows, circles, highlights, text, numbered steps and blur on a copy of the frame or a screenshot; saves `…_annotated.png` and returns the path. `show: true` also draws them on screen. |
 | `next_input`, `inputs` | For orchestrators: block for (or list) what the user did: screenshots, checklist ticks, going private, with machine and focused app. Keep passing `since` so nothing is missed. Pass `kinds: ["activity", "app_switch"]` (or `["*"]`) to also hear when a burst of clicking, typing or scrolling in the frame ends and when another app comes to the front; they're left out by default because they're frequent. |

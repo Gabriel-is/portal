@@ -1,7 +1,7 @@
 //! MCP server (Streamable HTTP, JSON responses) exposing the watched region to any MCP client.
 
 use crate::config::{self, Config};
-use crate::state::{Checklist, Frame, Marker, Pending, Shared, Step};
+use crate::state::{Note, Checklist, Frame, Marker, Pending, Shared, Step};
 use base64::Engine;
 use image::imageops::FilterType;
 use serde_json::{Value, json};
@@ -295,8 +295,12 @@ fn tools() -> Value {
             "note": {"type": "string", "description": "Shown under the step, e.g. why it failed."}, "force": {"type": "boolean"}}, "required": ["step", "state"]}},
         {"name": "checklist_status", "description": "The current checklist with each step's state, who set it, and notes. Use next_input to wait for the user's ticks.",
          "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": true}},
-        {"name": "show_note", "description": "Show the user a short note in the floating card (instructions, a summary, a question). Plain text.",
-         "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "seconds": {"type": "number", "description": "Hide after this long; default stays until closed."}}, "required": ["text"]}},
+        {"name": "show_note", "description": "Show the user a note in the floating card (instructions, a summary, a question). The card fits its text, and the user can move and resize it.",
+         "inputSchema": {"type": "object", "properties": {
+            "text": {"type": "string", "description": "Paragraphs, **bold** and \"- \" bullets. No links, images or HTML."},
+            "title": {"type": "string", "description": "Short heading, e.g. \"Tour 2 of 4\"."},
+            "action": {"type": "string", "description": "What the user should do next, shown set apart under the text."},
+            "seconds": {"type": "number", "description": "Hide after this long; default stays until closed."}}, "required": ["text"]}},
         {"name": "clear_overlay", "description": "Close the checklist/note card and remove markers.",
          "inputSchema": {"type": "object", "properties": {}}},
         {"name": "annotate", "description": "Draw marks on a copy of the current frame or one of the user's screenshots and save it as a new file (the original is untouched). Coordinates are image pixels of that image (for the frame: the image look returned). show: true also draws the marks on screen (frame only; seconds, default 10). Returns the new path.",
@@ -839,6 +843,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 "hotkey": shared.watch_key(),
                 "region_points": region.map(|r| json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h, "scale": r.ppp})),
                 "frames_buffered": frames.len(),
+                "card": shared.cards.lock().unwrap().view.size().map(|(w, h)| json!({"w": w, "h": h})),
                 "marks_on_screen": shared.overlay.lock().unwrap().markers.len(),
                 "buffer_kb": frames.iter().map(|f| f.jpeg.len()).sum::<usize>() / 1024,
                 "latest_frame": frames.back().map(|f| describe(f)),
@@ -906,11 +911,12 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
         },
         "show_note" => {
             let body: String = arg(args, "text", "").chars().take(2000).collect();
-            if body.is_empty() {
+            if body.trim().is_empty() {
                 return fail("text is required");
             }
             let until = args.get("seconds").and_then(Value::as_f64).map(|s| Instant::now() + Duration::from_secs_f64(s.clamp(1.0, 3600.0)));
-            shared.cards.lock().unwrap().note = Some((body, until));
+            let short = |k: &str, n: usize| arg(args, k, "").chars().filter(|c| !c.is_control()).take(n).collect::<String>().trim().to_string();
+            shared.cards.lock().unwrap().note = Some(Note { title: short("title", 80), text: body, action: short("action", 200), until });
             shared.repaint();
             ok(vec![text("shown")])
         }

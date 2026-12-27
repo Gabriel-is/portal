@@ -92,9 +92,19 @@ pub struct Checklist {
 #[derive(Default)]
 pub struct Cards {
     pub checklist: Option<Checklist>,
-    pub note: Option<(String, Option<Instant>)>,
-    /// Where the card window opened, in screen points.
-    pub pos: Option<(f32, f32)>,
+    pub note: Option<Note>,
+    /// How the card window is placed, sized and faded.
+    pub view: crate::cards::View,
+}
+
+/// A note from the agent: untrusted text, so only paragraphs, **bold** and "- " bullets.
+#[derive(Clone, Default)]
+pub struct Note {
+    pub title: String,
+    pub text: String,
+    /// What to do next, set apart under the text.
+    pub action: String,
+    pub until: Option<Instant>,
 }
 
 /// Something the user did that an orchestrator may want to route.
