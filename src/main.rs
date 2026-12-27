@@ -1214,6 +1214,13 @@ fn token_at(path: &std::path::Path) -> String {
 #[cfg(test)]
 mod token_tests {
     #[test]
+    fn only_windows_2004_and_later_hides_windows_from_captures() {
+        assert!(!super::can_hide_windows(0), "unknown version");
+        assert!(!super::can_hide_windows(17763) && !super::can_hide_windows(18363));
+        assert!(super::can_hide_windows(19041) && super::can_hide_windows(26100));
+    }
+
+    #[test]
     fn token_is_random_private_and_kept() {
         let dir = std::env::temp_dir().join(format!("portal-token-test-{}", std::process::id()));
         let p = dir.join("token");
@@ -1260,7 +1267,33 @@ fn app_icon() -> egui::IconData {
 
 /// Whether portal's drawings stay out of its captures. Without that, dimming would darken what
 /// the privacy filter reads, and it could miss a secret.
+///
+/// Taken as given on the Mac, because xcap's stills use CGWindowListCreateImage, which honours
+/// it. Check again if xcap moves them to ScreenCaptureKit.
 static HIDDEN_FROM_CAPTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(target_os = "macos"));
+
+/// Windows builds that can leave a window out of captures (10 version 2004 and later). Older
+/// ones accept the request but show the window as a black box, which would blank the picture.
+#[cfg(any(windows, test))]
+fn can_hide_windows(build: u32) -> bool {
+    build >= 19041
+}
+
+/// The real Windows build number; 0 if it can't be read. (GetVersionEx reports an old one to
+/// apps without a manifest.)
+#[cfg(windows)]
+fn windows_build() -> u32 {
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut OSVERSIONINFOW) -> i32;
+    }
+    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let mut v = OSVERSIONINFOW { dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+        if unsafe { RtlGetVersion(&mut v) } == 0 { v.dwBuildNumber } else { 0 }
+    })
+}
 
 /// Keep portal's own windows (frame drawings, cards, picker) out of every capture, so
 /// the agent and screenshots see the screen, not portal. macOS: NSWindowSharingNone. Windows
@@ -1281,6 +1314,9 @@ fn exclude_from_capture(all_spaces: bool) {
             return;
         }
         *last = Some(std::time::Instant::now());
+        if !can_hide_windows(windows_build()) {
+            return;
+        }
         // Every portal window belongs to this (the UI) thread. Helper windows that never show
         // may refuse; only visible ones matter.
         unsafe extern "system" fn hide(w: HWND, all: LPARAM) -> BOOL {
