@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.9
+
+- **A better note card.** The card now fits its text instead of cutting it off, up to 60% of the screen, and then it scrolls. Drag the top row to move it. Drag the right edge, bottom edge or corner to resize it, and double-click the corner to fit the text again. The card stays where you put it as long as the frame doesn't move. Checklists use the same card.
+- **Notes can say more.** An agent can give a note a title and a "what to do next" line, and use bold, bullets and paragraphs. Links, images and HTML still show as plain text.
+- **Privacy: a blocked heading hides only its own list.** Before, it could black out the whole pane beside it.
+- **Arrows in labels** draw as arrows instead of empty boxes.
+
 ## 0.8.8
 
 - **Sent to AI log.** A new tab beside Settings keeps a copy of every image and text portal sends to an agent, exactly as sent, so you can check what it saw. It's already filtered, so anything hidden stays hidden, and it lists the tool and which agent asked. It's off until you tick it. It keeps 3 days or 200 MB, and Clear wipes it. An agent can't turn it on or keep it longer without your Allow.

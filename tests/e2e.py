@@ -109,7 +109,7 @@ def main():
 
     # --- run 2: the main round, frame in the middle of the screen
     place(300.0, 300.0, 900.0, 600.0)
-    app = Portal(home, screen, speech, life=75)
+    app = Portal(home, screen, speech, life=90)
     wait_until(lambda: status()["region_points"] and status()["watching"], 8)
     s = status()
     r = s["region_points"] or {}
@@ -138,6 +138,19 @@ def main():
     t, _ = call("set_config", {"changes": {"log": {"keep_days": 30}}}, timeout=3)
     c, _ = call("get_config")
     check("an agent keeping the log longer waits for Allow", '"keep_days":3' in c.replace(" ", ""), t[:160])
+
+    # Note card: fits its text, stops at 60% of the screen, and is gone after clear_overlay
+    def card(**a):
+        call("show_note", a)
+        time.sleep(0.8)
+        return status()["card"] or {"w": 0, "h": 0}
+    short = card(text="Hi")
+    longer = card(title="Tour 2 of 4", text="First.\n\n- **one**\n- two\n\nLast.", action="Next: click the pane")
+    huge, huger = card(text="a\n\n" * 300), card(text="a\n\n" * 600)
+    check("note card fits its text", 0 < short["h"] < longer["h"] < huge["h"], [short, longer, huge])
+    check("a very long note stops growing and scrolls", huge["h"] == huger["h"], [huge, huger])
+    call("clear_overlay")
+    check("clear_overlay closes the card", wait_until(lambda: status()["card"] is None, 3), status()["card"])
 
     # Draw: marks go on screen at once and kinds are accepted; clear removes them
     import time as _t
