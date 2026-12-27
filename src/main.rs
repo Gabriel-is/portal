@@ -16,6 +16,7 @@ mod privacy;
 mod rex;
 mod sentlog;
 mod snip;
+mod spotlight;
 mod menubar;
 mod cards;
 mod picker;
@@ -1026,6 +1027,21 @@ impl eframe::App for App {
         let mut animating = false;
         let mut numbers = 0;
         let at = |fx: f32, fy: f32| Pos2::new(cap.min.x + fx * cap.width(), cap.min.y + fy * cap.height());
+        let fade = |m: &state::Marker| {
+            let (age, left) = (now.saturating_duration_since(m.born).as_secs_f32(), m.until.saturating_duration_since(now).as_secs_f32());
+            (age / 0.15).min(1.0) * (left / 0.8).min(1.0)
+        };
+        // Spotlights first, so other marks land on top of the dimming.
+        let spots: Vec<spotlight::Spot> = markers.iter().filter(|m| m.kind == spotlight::KIND).map(|m| spotlight::Spot {
+            rect: Rect::from_min_size(at(m.fx, m.fy), Vec2::new(m.fw * cap.width(), m.fh * cap.height())),
+            color: m.color.unwrap_or([255, 214, 10]),
+            n: m.n,
+            alpha: fade(m),
+        }).collect();
+        // Never over portal's own panel or a question waiting for the user, and not over the pill.
+        if watching && self.panel.open.is_none() && pending.is_none() {
+            spotlight::paint(&painter, cap, &spots, bar, HIDDEN_FROM_CAPTURE.load(Ordering::Relaxed));
+        }
         for m in &markers {
             if m.born > now {
                 animating = true;
@@ -1033,10 +1049,13 @@ impl eframe::App for App {
             }
             let age: f32 = now.saturating_duration_since(m.born).as_secs_f32();
             let left = m.until.saturating_duration_since(now).as_secs_f32();
-            let alpha = (age / 0.15).min(1.0) * (left / 0.8).min(1.0);
+            let alpha = fade(m);
             let p: f32 = 1.0 - (1.0 - (age / 0.45).min(1.0)).powi(3); // ease-out
             if age < 0.45 || left < 0.8 {
                 animating = true;
+            }
+            if m.kind == spotlight::KIND {
+                continue;
             }
             let base = m.color.map(|c| Color32::from_rgb(c[0], c[1], c[2])).unwrap_or(t.agent);
             let col = base.gamma_multiply(alpha);
@@ -1100,7 +1119,7 @@ impl eframe::App for App {
                     let txt = if m.label.is_empty() { numbers.to_string() } else { m.label.clone() };
                     let rad = 13.0 * (0.6 + 0.4 * p);
                     painter.circle_filled(p0, rad, col);
-                    painter.text(p0, Align2::CENTER_CENTER, txt, FontId::proportional(14.0), Color32::WHITE.gamma_multiply(alpha));
+                    painter.text(p0, Align2::CENTER_CENTER, txt, FontId::proportional(14.0), spotlight::rgb(spotlight::ink([base.r(), base.g(), base.b()])).gamma_multiply(alpha));
                     continue;
                 }
                 "text" => {
@@ -1113,9 +1132,12 @@ impl eframe::App for App {
                 }
             }
             if !m.label.is_empty() {
-                let galley = painter.layout_no_wrap(m.label.clone(), FontId::proportional(14.0), Color32::BLACK.gamma_multiply(alpha));
-                painter.rect_filled(Rect::from_min_size(label_at, galley.size()).expand(4.0), 4.0, col);
-                painter.galley(label_at, galley, Color32::BLACK.gamma_multiply(alpha));
+                // A neutral chip with a dot in the mark's colour reads on any background.
+                let galley = painter.layout_no_wrap(m.label.clone(), FontId::proportional(14.0), t.text.gamma_multiply(alpha));
+                let chip = Rect::from_min_size(label_at, galley.size() + Vec2::new(14.0, 0.0)).expand2(Vec2::new(8.0, 4.0));
+                painter.rect(chip, 7.0, t.panel.gamma_multiply(0.95 * alpha), Stroke::new(1.0, t.track_edge.gamma_multiply(alpha)), egui::StrokeKind::Inside);
+                painter.circle_filled(Pos2::new(label_at.x + 4.0, chip.center().y), 4.0, col);
+                painter.galley(label_at + Vec2::new(14.0, 0.0), galley, t.text.gamma_multiply(alpha));
             }
         }
         if animating {
@@ -1192,6 +1214,13 @@ fn token_at(path: &std::path::Path) -> String {
 #[cfg(test)]
 mod token_tests {
     #[test]
+    fn only_windows_2004_and_later_hides_windows_from_captures() {
+        assert!(!super::can_hide_windows(0), "unknown version");
+        assert!(!super::can_hide_windows(17763) && !super::can_hide_windows(18363));
+        assert!(super::can_hide_windows(19041) && super::can_hide_windows(26100));
+    }
+
+    #[test]
     fn token_is_random_private_and_kept() {
         let dir = std::env::temp_dir().join(format!("portal-token-test-{}", std::process::id()));
         let p = dir.join("token");
@@ -1236,12 +1265,72 @@ fn app_icon() -> egui::IconData {
     egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
 }
 
+/// Whether portal's drawings stay out of its captures. Without that, dimming would darken what
+/// the privacy filter reads, and it could miss a secret.
+///
+/// Taken as given on the Mac, because xcap's stills use CGWindowListCreateImage, which honours
+/// it. Check again if xcap moves them to ScreenCaptureKit.
+static HIDDEN_FROM_CAPTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(target_os = "macos"));
+
+/// Windows builds that can leave a window out of captures (10 version 2004 and later). Older
+/// ones accept the request but show the window as a black box, which would blank the picture.
+#[cfg(any(windows, test))]
+fn can_hide_windows(build: u32) -> bool {
+    build >= 19041
+}
+
+/// The real Windows build number; 0 if it can't be read. (GetVersionEx reports an old one to
+/// apps without a manifest.)
+#[cfg(windows)]
+fn windows_build() -> u32 {
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut OSVERSIONINFOW) -> i32;
+    }
+    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let mut v = OSVERSIONINFOW { dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+        if unsafe { RtlGetVersion(&mut v) } == 0 { v.dwBuildNumber } else { 0 }
+    })
+}
+
 /// Keep portal's own windows (frame drawings, cards, picker) out of every capture, so
-/// the agent and screenshots see the screen, not portal. macOS: NSWindowSharingNone.
+/// the agent and screenshots see the screen, not portal. macOS: NSWindowSharingNone. Windows
+/// 10 2004 and later: WDA_EXCLUDEFROMCAPTURE; `HIDDEN_FROM_CAPTURE` says whether it worked.
 /// Also puts portal's windows on every Space (macOS desktops) when the user asked.
 fn exclude_from_capture(all_spaces: bool) {
     #[cfg(not(target_os = "macos"))]
     let _ = all_spaces;
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::BOOL;
+        use windows::Win32::Foundation::{HWND, LPARAM};
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, IsWindowVisible, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let mut last = LAST.lock().unwrap();
+        if last.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+        if !can_hide_windows(windows_build()) {
+            return;
+        }
+        // Every portal window belongs to this (the UI) thread. Helper windows that never show
+        // may refuse; only visible ones matter.
+        unsafe extern "system" fn hide(w: HWND, all: LPARAM) -> BOOL {
+            unsafe {
+                if IsWindowVisible(w).as_bool() && SetWindowDisplayAffinity(w, WDA_EXCLUDEFROMCAPTURE).is_err() {
+                    *(all.0 as *mut bool) = false;
+                }
+            }
+            true.into()
+        }
+        let mut all = true;
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(hide), LPARAM(&mut all as *mut bool as isize));
+        HIDDEN_FROM_CAPTURE.store(all, Ordering::Relaxed);
+    }
     #[cfg(target_os = "macos")]
     unsafe {
         use objc2::runtime::AnyObject;

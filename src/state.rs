@@ -63,6 +63,10 @@ pub struct Marker {
     pub fy2: f32,
     pub label: String,
     pub color: Option<[u8; 3]>,
+    /// A spotlight's number; 0 for none.
+    pub n: u32,
+    /// Sent together with spotlights, so it goes when they go.
+    pub with_spots: bool,
     /// When it appeared, for the stroke-in and fade.
     pub born: Instant,
     pub until: Instant,
@@ -93,6 +97,8 @@ pub struct Checklist {
 pub struct Cards {
     pub checklist: Option<Checklist>,
     pub note: Option<Note>,
+    /// What the spotlights on screen point out.
+    pub legend: Option<crate::spotlight::Legend>,
     /// How the card window is placed, sized and faded.
     pub view: crate::cards::View,
 }

@@ -267,7 +267,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": true}},
         {"name": "say", "description": "Show a short message in portal's title bar, outside the captured area.",
          "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "seconds": {"type": "number", "description": "Default 12."}}, "required": ["text"]}},
-        {"name": "point", "description": "Draw a marker at a pixel position in the last frame you saw. It shows in later captures too.",
+        {"name": "point", "description": "Draw a marker at a pixel position in the last frame you saw.",
          "inputSchema": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "label": {"type": "string"},
             "seconds": {"type": "number", "description": "Default 8."}}, "required": ["x", "y"]}},
         {"name": "usage", "description": "Estimated tokens portal has sent since the last reset, the budget, and what a frame costs at current settings.",
@@ -303,25 +303,28 @@ fn tools() -> Value {
             "seconds": {"type": "number", "description": "Hide after this long; default stays until closed."}}, "required": ["text"]}},
         {"name": "clear_overlay", "description": "Close the checklist/note card and remove markers.",
          "inputSchema": {"type": "object", "properties": {}}},
-        {"name": "annotate", "description": "Draw marks on a copy of the current frame or one of the user's screenshots and save it as a new file (the original is untouched). Coordinates are image pixels of that image (for the frame: the image look returned). show: true also draws the marks on screen (frame only; seconds, default 10). Returns the new path.",
+        {"name": "annotate", "description": "Draw marks on a copy of the current frame or one of the user's screenshots and save it as a new file (the original is untouched). Coordinates are image pixels of that image (for the frame: the image look returned). show: true also draws the marks on screen (frame only; seconds, default 10, or for spotlights as in draw). Returns the new path.",
          "inputSchema": {"type": "object", "properties": {
             "source": {"type": "string", "description": "\"frame\" (default) or a path from recent_captures."},
             "marks": {"type": "array", "items": {"type": "object", "properties": {
-                "type": {"type": "string", "enum": ["box", "arrow", "circle", "highlight", "text", "number", "blur"]},
+                "type": {"type": "string", "enum": ["box", "arrow", "circle", "highlight", "text", "number", "blur", "spotlight"], "description": "spotlight outlines an area and dims the rest"},
                 "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"},
                 "x2": {"type": "number", "description": "arrow end"}, "y2": {"type": "number"},
                 "text": {"type": "string", "description": "label; for number, the digit (default its order)"},
-                "color": {"type": "string", "description": "#RRGGBB, default red"}}, "required": ["type", "x", "y"]}},
+                "category": {"type": "string", "description": "spotlight: groups and colours it"},
+                "color": {"type": "string", "description": "#RRGGBB. Default red; leave out for spotlights to colour by category"}}, "required": ["type", "x", "y"]}},
             "show": {"type": "boolean"}, "seconds": {"type": "number"}}, "required": ["marks"]}},
-        {"name": "draw", "description": "Draw marks on the user's screen right now, over the frame, and return at once (nothing is saved). Same marks as annotate, in the pixels of the image look returned. Marks stroke in and fade out. To point things out while you explain, call draw early and often with a few marks each, rather than one big annotate at the end. clear_overlay removes them.",
+        {"name": "draw", "description": "Draw marks on the user's screen right now, over the frame, and return at once (nothing is saved). Coordinates are pixels of the image look returned. To point things out, use spotlight, the default: it outlines each thing and dims the rest. Send several in one call to show them together: they're numbered in the order given and coloured by category, and a card beside the frame lists each number with its text, so you and the user can say \"number 2\". New spotlights replace the last ones. The other types add arrows, labels and so on. clear_overlay removes everything.",
          "inputSchema": {"type": "object", "properties": {
             "marks": {"type": "array", "items": {"type": "object", "properties": {
-                "type": {"type": "string", "enum": ["box", "arrow", "circle", "highlight", "text", "number", "blur"]},
+                "type": {"type": "string", "enum": ["spotlight", "box", "arrow", "circle", "highlight", "text", "number", "blur"], "description": "Default spotlight."},
                 "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"},
                 "x2": {"type": "number", "description": "arrow end"}, "y2": {"type": "number"},
-                "text": {"type": "string", "description": "label; for number, the digit (default its order)"},
-                "color": {"type": "string", "description": "#RRGGBB, default red"}}, "required": ["type", "x", "y"]}},
-            "seconds": {"type": "number", "description": "How long they stay; default 8, max 600."}}, "required": ["marks"]}},
+                "text": {"type": "string", "description": "spotlight: what to say about it in the card (**bold** works). Others: a label; for number, the digit"},
+                "category": {"type": "string", "description": "spotlight: groups and colours it, e.g. \"Changed\", \"New\", \"Broken\""},
+                "color": {"type": "string", "description": "#RRGGBB. Leave out for spotlights to colour by category; others default to red"}}, "required": ["x", "y"]}},
+            "title": {"type": "string", "description": "Heading for the card's list."},
+            "seconds": {"type": "number", "description": "How long they stay, max 600. Default: spotlights with text, and marks sent with them, stay until the user closes the card (10 minutes at most); spotlights without text 20 (60 at most); other marks on their own 8."}}, "required": ["marks"]}},
         {"name": "next_input", "description": "For orchestrators: block until the user does something portal reports (a screenshot, a checklist tick), then return it with the machine and focused app. Pass since (the last id you saw) to not miss events between calls.",
          "inputSchema": {"type": "object", "properties": {
             "timeout_seconds": {"type": "number", "description": "Default 25, max 50 (stays under client timeouts). On timeout returns {events: [], next_since}; call again in a loop."},
@@ -749,6 +752,8 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 fy2: 0.0,
                 label: arg(args, "label", "").chars().take(80).collect(),
                 color: None,
+                n: 0,
+                with_spots: false,
                 born: now,
                 until: now + Duration::from_secs_f64(secs),
             });
@@ -756,7 +761,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
             ok(vec![text("marked")])
         }
         "draw" => {
-            let marks = match args.get("marks").map(crate::annotate::parse) {
+            let marks = match args.get("marks").map(|v| crate::annotate::parse_as(v, crate::spotlight::KIND)) {
                 Some(Ok(m)) => m,
                 Some(Err(e)) => return fail(e),
                 None => return fail("marks is required"),
@@ -764,8 +769,8 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
             let Some((w, h)) = shared.frames.lock().unwrap().back().map(|f| (f.width, f.height)) else {
                 return fail("no frame yet; call look first");
             };
-            let secs = num(args, "seconds", 8.0, 600.0);
-            show_marks(shared, &marks, w as f32, h as f32, secs);
+            let secs = num(args, "seconds", crate::spotlight::default_secs(&marks, 8.0), crate::spotlight::max_secs(&marks));
+            show_marks(shared, &marks, w as f32, h as f32, secs, &one_line(args, "title", 80));
             ok(vec![text(format!("drawing {} mark(s) on the user's screen", marks.len()))])
         }
         "usage" => {
@@ -915,8 +920,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 return fail("text is required");
             }
             let until = args.get("seconds").and_then(Value::as_f64).map(|s| Instant::now() + Duration::from_secs_f64(s.clamp(1.0, 3600.0)));
-            let short = |k: &str, n: usize| arg(args, k, "").chars().filter(|c| !c.is_control()).take(n).collect::<String>().trim().to_string();
-            shared.cards.lock().unwrap().note = Some(Note { title: short("title", 80), text: body, action: short("action", 200), until });
+            shared.cards.lock().unwrap().note = Some(Note { title: one_line(args, "title", 80), text: body, action: one_line(args, "action", 200), until });
             shared.repaint();
             ok(vec![text("shown")])
         }
@@ -924,6 +928,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
             let mut cards = shared.cards.lock().unwrap();
             cards.checklist = None;
             cards.note = None;
+            cards.legend = None;
             drop(cards);
             shared.overlay.lock().unwrap().markers.clear();
             shared.repaint();
@@ -966,8 +971,8 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 }
             };
             if source == "frame" && args.get("show").and_then(Value::as_bool).unwrap_or(false) {
-                let secs = num(args, "seconds", 10.0, 600.0);
-                show_marks(shared, &marks, img.width() as f32, img.height() as f32, secs);
+                let secs = num(args, "seconds", crate::spotlight::default_secs(&marks, 10.0), crate::spotlight::max_secs(&marks));
+                show_marks(shared, &marks, img.width() as f32, img.height() as f32, secs, "");
             }
             crate::annotate::render(&mut img, &marks);
             match crate::snip::save_as(&img, &cfg, "_annotated") {
@@ -1075,14 +1080,51 @@ mod http_tests {
         assert_eq!(read_capped(&mut "x".repeat(11).as_bytes(), 10), Err(413));
         assert_eq!(read_capped(&mut &[0xffu8, 0xfe][..], 10), Err(400));
     }
+
+    #[test]
+    fn short_arguments_become_one_capped_line() {
+        let a = json!({"t": " Do x.\nDo y.\u{7} ", "long": "é".repeat(500)});
+        assert_eq!(one_line(&a, "t", 80), "Do x. Do y.");
+        assert_eq!(one_line(&a, "long", 80).chars().count(), 80);
+        assert_eq!(one_line(&a, "missing", 80), "");
+    }
+
+    #[test]
+    fn new_spotlights_replace_the_last_ones_and_their_list() {
+        let sh = Shared::new(0, Default::default());
+        let draw = |v: Value| show_marks(&sh, &crate::annotate::parse_as(&v, crate::spotlight::KIND).unwrap(), 100.0, 100.0, 60.0, "Tour");
+        draw(json!([{"x": 1, "y": 1, "w": 9, "h": 9, "text": "a"}, {"x": 1, "y": 1, "w": 9, "h": 9, "text": "b"}, {"type": "arrow", "x": 1, "y": 1}]));
+        assert_eq!(sh.overlay.lock().unwrap().markers.len(), 3);
+        draw(json!([{"type": "circle", "x": 1, "y": 1, "w": 5, "h": 5}]));
+        assert_eq!(sh.overlay.lock().unwrap().markers.len(), 4, "other marks add to the spotlights");
+        assert!(sh.cards.lock().unwrap().legend.is_some());
+        assert_eq!(sh.cards.lock().unwrap().legend.as_ref().unwrap().items.len(), 2);
+        draw(json!([{"x": 1, "y": 1, "w": 9, "h": 9}]));
+        assert_eq!(sh.overlay.lock().unwrap().markers.iter().map(|m| m.kind.clone()).collect::<Vec<_>>(), ["circle", "spotlight"], "the arrow goes with the spotlights it came with");
+        assert!(sh.cards.lock().unwrap().legend.is_none(), "no words, no list");
+    }
+}
+
+/// A short argument on one line: line breaks and other control characters become spaces.
+fn one_line(args: &Value, key: &str, max: usize) -> String {
+    let s: String = arg(args, key, "").chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
 }
 
 /// Put marks (in frame-image pixels of a w×h image) on the live overlay.
-fn show_marks(shared: &Shared, marks: &[crate::annotate::Mark], w: f32, h: f32, secs: f64) {
+fn show_marks(shared: &Shared, marks: &[crate::annotate::Mark], w: f32, h: f32, secs: f64, title: &str) {
     let now = Instant::now();
     let until = now + Duration::from_secs_f64(secs);
     let f = |v: f32, d: f32| (v / d).clamp(0.0, 1.0);
+    // Spotlights replace the last ones, so there's one set of numbers and one list.
+    let spots = marks.iter().any(|m| m.kind == crate::spotlight::KIND);
+    if spots {
+        shared.cards.lock().unwrap().legend = crate::spotlight::legend(marks, title, until);
+    }
     let mut ov = shared.overlay.lock().unwrap();
+    if spots {
+        ov.markers.retain(|m| !m.with_spots);
+    }
     for (i, m) in marks.iter().enumerate() {
         ov.markers.push(Marker {
             kind: m.kind.clone(),
@@ -1094,6 +1136,8 @@ fn show_marks(shared: &Shared, marks: &[crate::annotate::Mark], w: f32, h: f32, 
             fy2: f(m.y2, h),
             label: m.text.clone(),
             color: Some([m.color[0], m.color[1], m.color[2]]),
+            n: m.n,
+            with_spots: spots,
             // Stagger a little so several marks read as a sequence.
             born: now + Duration::from_millis(i as u64 * 120),
             until,

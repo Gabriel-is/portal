@@ -2,6 +2,7 @@
 //! always-on-top window beside the frame, so it never covers or gets into the capture.
 //! It fits its text until the user resizes it, and stays where the user drags it.
 
+use crate::spotlight::Legend;
 use crate::state::{Checklist, Note, Shared, Step};
 use crate::theme::Theme;
 use eframe::egui::{self, Color32, RichText, Stroke};
@@ -38,8 +39,24 @@ pub struct View {
     h: f32,
     opened: Option<Instant>,
     /// What was showing, kept to fade it out after it's closed.
-    last: Option<(Option<Checklist>, Option<Note>)>,
+    last: Option<Content>,
     closing: Option<Instant>,
+    /// The note and list last drawn, to notice new ones.
+    seen: (u64, u64),
+}
+
+#[derive(Clone, Default)]
+struct Content {
+    list: Option<Checklist>,
+    note: Option<Note>,
+    legend: Option<Legend>,
+}
+
+fn key(v: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::hash::DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
 }
 
 impl View {
@@ -189,14 +206,41 @@ fn note_body(ui: &mut egui::Ui, n: &Note, t: &Theme) {
     }
 }
 
+/// The spotlights' list: each category with its numbered items, in the colours on screen.
+fn legend_body(ui: &mut egui::Ui, l: &Legend, t: &Theme) {
+    ui.spacing_mut().item_spacing.y = 10.0;
+    let mut cats: Vec<&str> = vec![];
+    for i in &l.items {
+        if !cats.contains(&i.category.as_str()) {
+            cats.push(&i.category);
+        }
+    }
+    for c in cats {
+        if !c.is_empty() {
+            ui.label(RichText::new(c).size(13.0).color(t.text_weak));
+        }
+        for i in l.items.iter().filter(|i| i.category == c) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let (r, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+                crate::spotlight::badge(ui.painter(), r.center(), if i.n > 0 { 11.5 } else { 6.0 }, i.color, i.n, 1.0);
+                ui.vertical(|ui| rich(ui, &bold_runs(&i.text), 15.0, t));
+            });
+        }
+    }
+}
+
 pub fn show(ctx: &egui::Context, sh: &Shared, t: &Theme) {
     let mut cards = sh.cards.lock().unwrap();
     if cards.note.as_ref().is_some_and(|n| n.until.is_some_and(|u| u <= Instant::now())) {
         cards.note = None;
     }
-    let live = cards.checklist.is_some() || cards.note.is_some();
+    if cards.legend.as_ref().is_some_and(|l| l.until.is_some_and(|u| u <= Instant::now())) {
+        cards.legend = None;
+    }
+    let live = cards.checklist.is_some() || cards.note.is_some() || cards.legend.is_some();
     if live {
-        cards.view.last = Some((cards.checklist.clone(), cards.note.clone()));
+        cards.view.last = Some(Content { list: cards.checklist.clone(), note: cards.note.clone(), legend: cards.legend.clone() });
         cards.view.closing = None;
     } else {
         let since = *cards.view.closing.get_or_insert_with(Instant::now);
@@ -268,7 +312,7 @@ fn draw(ui: &mut egui::Ui, sh: &Shared, t: &Theme, pass: &Pass) {
 
     let mut guard = sh.cards.lock().unwrap();
     let cards = &mut *guard;
-    let (mut list, note) = if live { (cards.checklist.take(), cards.note.clone()) } else { cards.view.last.clone().unwrap_or_default() };
+    let Content { mut list, note, legend } = if live { Content { list: cards.checklist.take(), note: cards.note.clone(), legend: cards.legend.clone() } } else { cards.view.last.clone().unwrap_or_default() };
     let mut ticked: Option<(usize, String)> = None;
     let mut close = false;
 
@@ -305,7 +349,8 @@ fn draw(ui: &mut egui::Ui, sh: &Shared, t: &Theme, pass: &Pass) {
     if let Some(c) = &list {
         crate::panel::copy_button(&mut right, "Copy results", &report(&c.title, &c.steps));
     }
-    let title = list.as_ref().map(|c| c.title.clone()).or_else(|| note.as_ref().map(|n| n.title.clone()).filter(|s| !s.is_empty())).unwrap_or_else(|| "Note".into());
+    let title = list.as_ref().map(|c| c.title.clone()).or_else(|| note.as_ref().map(|n| n.title.clone()).filter(|s| !s.is_empty()))
+        .or_else(|| legend.as_ref().filter(|_| note.is_none()).map(|l| if l.title.is_empty() { "On screen".into() } else { l.title.clone() })).unwrap_or_else(|| "Note".into());
     let room = egui::Rect::from_min_max(egui::pos2(bar.min.x + PAD.x + 19.0, bar.min.y), egui::pos2(right.min_rect().min.x - 8.0, bar.max.y));
     let mut job = egui::text::LayoutJob::simple_singleline(title, egui::FontId::proportional(15.0), t.text);
     job.wrap = egui::text::TextWrapping::truncate_at_width(room.width().max(0.0));
@@ -317,8 +362,16 @@ fn draw(ui: &mut egui::Ui, sh: &Shared, t: &Theme, pass: &Pass) {
     // Body: scrolls when the card is shorter than its content.
     let body = egui::Rect::from_min_max(egui::pos2(card.min.x, bar.max.y + 1.0), card.max - egui::vec2(0.0, 2.0));
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(body));
-    // A new note starts at its top, wherever the last one was scrolled to.
-    let salt = if list.is_some() { None } else { note.as_ref().map(|n| (n.title.clone(), n.text.clone())) };
+    // New content starts at its top, wherever the last was scrolled to. What comes under
+    // something else is scrolled into view when it's new.
+    let note_key = note.as_ref().map_or(0, |n| key((&n.title, &n.text, &n.action)));
+    let legend_key = legend.as_ref().map_or(0, |l| key((&l.title, &l.items)));
+    let salt = match (&list, &note) {
+        (Some(c), _) => key((&c.title, c.steps.iter().map(|s| &s.text).collect::<Vec<_>>())),
+        (None, Some(_)) => note_key,
+        (None, None) => legend_key,
+    };
+    let seen = std::mem::replace(&mut cards.view.seen, (note_key, legend_key));
     let out = egui::ScrollArea::vertical().id_salt(salt).auto_shrink(false).show(&mut bui, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(PAD.x as i8, PAD.y as i8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -332,7 +385,23 @@ fn draw(ui: &mut egui::Ui, sh: &Shared, t: &Theme, pass: &Pass) {
                         rich(ui, &[(n.title.clone(), true)], 15.0, t);
                     }
                 }
-                note_body(ui, n, t);
+                let r = ui.scope(|ui| note_body(ui, n, t)).response;
+                if list.is_some() && note_key != seen.0 {
+                    ui.scroll_to_rect(r.rect, None);
+                }
+            }
+            if let Some(l) = &legend {
+                let below = list.is_some() || note.is_some();
+                if below {
+                    ui.separator();
+                    if !l.title.is_empty() {
+                        rich(ui, &[(l.title.clone(), true)], 15.0, t);
+                    }
+                }
+                let r = ui.scope(|ui| legend_body(ui, l, t)).response;
+                if below && legend_key != seen.1 {
+                    ui.scroll_to_rect(r.rect, None);
+                }
             }
         });
     });
@@ -392,8 +461,13 @@ fn draw(ui: &mut egui::Ui, sh: &Shared, t: &Theme, pass: &Pass) {
         if close {
             cards.checklist = None;
             cards.note = None;
+            cards.legend = None;
         }
         drop(guard);
+        if close {
+            // The list explains the spotlights and the marks sent with them, so they go together.
+            sh.overlay.lock().unwrap().markers.retain(|m| !m.with_spots);
+        }
         if let Some(e) = event {
             sh.push_input("checklist", e, None);
         }
@@ -668,5 +742,56 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs_f32(FADE + 0.05));
         pass();
         assert!(view(&|v| v.last.is_none() && v.opened.is_none()), "gone after the fade");
+    }
+
+    fn checklist(title: &str) -> Checklist {
+        let steps = (1..=30).map(|i| Step { text: format!("step {i}"), detail: String::new(), state: "pending".into(), note: String::new(), by_user: false }).collect();
+        Checklist { title: title.into(), mode: "manual".into(), steps }
+    }
+
+    /// Draws a 400 pt tall card a few times and returns where the text starting with `what` is.
+    fn find(ctx: &egui::Context, sh: &Shared, what: &str) -> f32 {
+        let mut y = f32::NAN;
+        for _ in 0..40 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(W + 32.0, 400.0))), time: Some(ctx.cumulative_pass_nr() as f64 / 30.0), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| draw(ui, sh, &crate::theme::DARK, &Pass { live: true, alpha: 1.0, pos: (0.0, 0.0), frame: (0.0, 0.0), screen: (1440.0, 900.0) }));
+            out.textures_delta.clear();
+            y = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { t.galley.text().starts_with(what).then_some(t.pos.y) } else { None }).next().unwrap_or(f32::NAN);
+        }
+        y
+    }
+
+    #[test]
+    fn a_note_under_a_long_checklist_scrolls_into_view_and_a_new_checklist_starts_at_its_top() {
+        let sh = Shared::new(0, Default::default());
+        sh.cards.lock().unwrap().checklist = Some(checklist("One"));
+        let ctx = egui::Context::default();
+        let top = find(&ctx, &sh, "1. ");
+        assert!(top > HEADER && top < 150.0, "{top}");
+        sh.cards.lock().unwrap().note = Some(Note { text: "Look here".into(), ..Default::default() });
+        let y = find(&ctx, &sh, "Look here");
+        assert!(y > EDGE + HEADER && y < 400.0 - EDGE, "the note should be on screen, not at {y}");
+        {
+            let mut c = sh.cards.lock().unwrap();
+            c.note = None;
+            c.checklist = Some(checklist("Two"));
+        }
+        assert_eq!(find(&ctx, &sh, "1. "), top);
+    }
+
+    #[test]
+    fn closing_the_list_removes_the_spotlights_and_what_came_with_them() {
+        let sh = Shared::new(0, Default::default());
+        let item = |n| crate::spotlight::Item { n, color: [76, 155, 255], category: "Changed".into(), text: "It moved".into() };
+        sh.cards.lock().unwrap().legend = Some(Legend { title: "Tour".into(), items: vec![item(1), item(2)], until: None });
+        let now = Instant::now();
+        for (kind, with_spots) in [("spotlight", true), ("arrow", true), ("circle", false), ("spotlight", true)] {
+            sh.overlay.lock().unwrap().markers.push(crate::state::Marker { kind: kind.into(), fx: 0.0, fy: 0.0, fw: 0.1, fh: 0.1, fx2: 0.0, fy2: 0.0, label: String::new(), color: None, n: 0, with_spots, born: now, until: now + std::time::Duration::from_secs(60) });
+        }
+        let x = egui::pos2(EDGE + W - 24.0, EDGE + HEADER / 2.0);
+        drive(&sh, vec![vec![], vec![egui::Event::PointerMoved(x)], vec![press(x, true)], vec![press(x, false)]]);
+        assert!(sh.cards.lock().unwrap().legend.is_none());
+        let left: Vec<String> = sh.overlay.lock().unwrap().markers.iter().map(|m| m.kind.clone()).collect();
+        assert_eq!(left, ["circle"], "only the mark drawn on its own stays");
     }
 }

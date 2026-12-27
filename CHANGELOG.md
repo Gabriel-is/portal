@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.10
+
+- **Spotlights, the new default way agents point things out.** Each thing gets an outline box and the rest of the frame dims. Several at once are numbered and coloured by category, and the card lists the same numbers and colours with what the agent has to say about each, so you can answer "number 2". Closing the card removes the spotlights. Saved screenshots can use them too.
+- **Labels are easier to read:** a neutral chip with a dot in the mark's colour, instead of text on a solid colour.
+- **Windows: portal's own drawings stay out of what agents see**, as on the Mac (Windows 10 version 2004 or later). On older versions nothing changes, except that spotlights draw their outlines without dimming, so the privacy filter always reads the screen at full brightness.
+- A note that arrives under a long checklist scrolls into view, and a new checklist starts at its top.
+
 ## 0.8.9
 
 - **A better note card.** The card now fits its text instead of cutting it off, up to 60% of the screen, and then it scrolls. Drag the top row to move it. Drag the right edge, bottom edge or corner to resize it, and double-click the corner to fit the text again. The card stays where you put it as long as the frame doesn't move. Checklists use the same card.
