@@ -267,7 +267,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": true}},
         {"name": "say", "description": "Show a short message in portal's title bar, outside the captured area.",
          "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "seconds": {"type": "number", "description": "Default 12."}}, "required": ["text"]}},
-        {"name": "point", "description": "Draw a marker at a pixel position in the last frame you saw. It shows in later captures too.",
+        {"name": "point", "description": "Draw a marker at a pixel position in the last frame you saw.",
          "inputSchema": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "label": {"type": "string"},
             "seconds": {"type": "number", "description": "Default 8."}}, "required": ["x", "y"]}},
         {"name": "usage", "description": "Estimated tokens portal has sent since the last reset, the budget, and what a frame costs at current settings.",
@@ -303,7 +303,7 @@ fn tools() -> Value {
             "seconds": {"type": "number", "description": "Hide after this long; default stays until closed."}}, "required": ["text"]}},
         {"name": "clear_overlay", "description": "Close the checklist/note card and remove markers.",
          "inputSchema": {"type": "object", "properties": {}}},
-        {"name": "annotate", "description": "Draw marks on a copy of the current frame or one of the user's screenshots and save it as a new file (the original is untouched). Coordinates are image pixels of that image (for the frame: the image look returned). show: true also draws the marks on screen (frame only; seconds, default 10). Returns the new path.",
+        {"name": "annotate", "description": "Draw marks on a copy of the current frame or one of the user's screenshots and save it as a new file (the original is untouched). Coordinates are image pixels of that image (for the frame: the image look returned). show: true also draws the marks on screen (frame only; seconds, default 10, or for spotlights as in draw). Returns the new path.",
          "inputSchema": {"type": "object", "properties": {
             "source": {"type": "string", "description": "\"frame\" (default) or a path from recent_captures."},
             "marks": {"type": "array", "items": {"type": "object", "properties": {
@@ -324,7 +324,7 @@ fn tools() -> Value {
                 "category": {"type": "string", "description": "spotlight: groups and colours it, e.g. \"Changed\", \"New\", \"Broken\""},
                 "color": {"type": "string", "description": "#RRGGBB. Leave out for spotlights to colour by category; others default to red"}}, "required": ["x", "y"]}},
             "title": {"type": "string", "description": "Heading for the card's list."},
-            "seconds": {"type": "number", "description": "How long they stay, max 600. Default: spotlights with text, and marks sent with them, stay until the user closes the card (10 minutes at most); spotlights without text 20; other marks on their own 8."}}, "required": ["marks"]}},
+            "seconds": {"type": "number", "description": "How long they stay, max 600. Default: spotlights with text, and marks sent with them, stay until the user closes the card (10 minutes at most); spotlights without text 20 (60 at most); other marks on their own 8."}}, "required": ["marks"]}},
         {"name": "next_input", "description": "For orchestrators: block until the user does something portal reports (a screenshot, a checklist tick), then return it with the machine and focused app. Pass since (the last id you saw) to not miss events between calls.",
          "inputSchema": {"type": "object", "properties": {
             "timeout_seconds": {"type": "number", "description": "Default 25, max 50 (stays under client timeouts). On timeout returns {events: [], next_since}; call again in a loop."},
@@ -769,13 +769,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
             let Some((w, h)) = shared.frames.lock().unwrap().back().map(|f| (f.width, f.height)) else {
                 return fail("no frame yet; call look first");
             };
-            let spots = marks.iter().filter(|m| m.kind == crate::spotlight::KIND);
-            let default = match (spots.clone().count(), spots.clone().any(|m| !m.text.is_empty())) {
-                (0, _) => 8.0,
-                (_, false) => 20.0,
-                (_, true) => 600.0,
-            };
-            let secs = num(args, "seconds", default, 600.0);
+            let secs = num(args, "seconds", crate::spotlight::default_secs(&marks, 8.0), crate::spotlight::max_secs(&marks));
             show_marks(shared, &marks, w as f32, h as f32, secs, &one_line(args, "title", 80));
             ok(vec![text(format!("drawing {} mark(s) on the user's screen", marks.len()))])
         }
@@ -977,7 +971,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 }
             };
             if source == "frame" && args.get("show").and_then(Value::as_bool).unwrap_or(false) {
-                let secs = num(args, "seconds", 10.0, 600.0);
+                let secs = num(args, "seconds", crate::spotlight::default_secs(&marks, 10.0), crate::spotlight::max_secs(&marks));
                 show_marks(shared, &marks, img.width() as f32, img.height() as f32, secs, "");
             }
             crate::annotate::render(&mut img, &marks);

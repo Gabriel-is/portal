@@ -42,8 +42,14 @@ pub fn parse_as(v: &Value, default: &str) -> Result<Vec<Mark>, String> {
                 return Err(format!("unknown mark type {kind}"));
             }
             let spot = kind == crate::spotlight::KIND;
-            if spot && (f("w") <= 0.0 || f("h") <= 0.0) {
-                return Err("a spotlight needs w and h".into());
+            let (mut x, mut y, mut w, mut h) = (f("x"), f("y"), f("w"), f("h"));
+            if spot {
+                // Off the left or top edge: keep the part that's on the picture.
+                (w, h) = (w + x.min(0.0), h + y.min(0.0));
+                (x, y) = (x.max(0.0), y.max(0.0));
+                if w <= 0.0 || h <= 0.0 {
+                    return Err("a spotlight needs w and h, and must be on the picture".into());
+                }
             }
             let asked = m.get("color").and_then(Value::as_str).and_then(crate::config::parse_hex);
             let rgb = asked.unwrap_or([255, 69, 58]);
@@ -51,7 +57,7 @@ pub fn parse_as(v: &Value, default: &str) -> Result<Vec<Mark>, String> {
             let words = |k: &str, n: usize| m.get(k).and_then(Value::as_str).unwrap_or("").chars().map(|c| if c.is_control() { ' ' } else { c }).take(n).collect::<String>().trim().to_string();
             Ok(Mark {
                 kind,
-                x: f("x"), y: f("y"), w: f("w"), h: f("h"), x2: f("x2"), y2: f("y2"),
+                x, y, w, h, x2: f("x2"), y2: f("y2"),
                 text: words("text", if spot { 300 } else { 120 }),
                 color: Rgba([rgb[0], rgb[1], rgb[2], 255]),
                 auto_color: asked.is_none(),

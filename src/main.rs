@@ -1040,7 +1040,7 @@ impl eframe::App for App {
         }).collect();
         // Never over portal's own panel or a question waiting for the user, and not over the pill.
         if watching && self.panel.open.is_none() && pending.is_none() {
-            spotlight::paint(&painter, cap, &spots, bar);
+            spotlight::paint(&painter, cap, &spots, bar, HIDDEN_FROM_CAPTURE.load(Ordering::Relaxed));
         }
         for m in &markers {
             if m.born > now {
@@ -1258,12 +1258,43 @@ fn app_icon() -> egui::IconData {
     egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
 }
 
+/// Whether portal's drawings stay out of its captures. Without that, dimming would darken what
+/// the privacy filter reads, and it could miss a secret.
+static HIDDEN_FROM_CAPTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(target_os = "macos"));
+
 /// Keep portal's own windows (frame drawings, cards, picker) out of every capture, so
-/// the agent and screenshots see the screen, not portal. macOS: NSWindowSharingNone.
+/// the agent and screenshots see the screen, not portal. macOS: NSWindowSharingNone. Windows
+/// 10 2004 and later: WDA_EXCLUDEFROMCAPTURE; `HIDDEN_FROM_CAPTURE` says whether it worked.
 /// Also puts portal's windows on every Space (macOS desktops) when the user asked.
 fn exclude_from_capture(all_spaces: bool) {
     #[cfg(not(target_os = "macos"))]
     let _ = all_spaces;
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::BOOL;
+        use windows::Win32::Foundation::{HWND, LPARAM};
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, IsWindowVisible, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let mut last = LAST.lock().unwrap();
+        if last.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+        // Every portal window belongs to this (the UI) thread. Helper windows that never show
+        // may refuse; only visible ones matter.
+        unsafe extern "system" fn hide(w: HWND, all: LPARAM) -> BOOL {
+            unsafe {
+                if IsWindowVisible(w).as_bool() && SetWindowDisplayAffinity(w, WDA_EXCLUDEFROMCAPTURE).is_err() {
+                    *(all.0 as *mut bool) = false;
+                }
+            }
+            true.into()
+        }
+        let mut all = true;
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(hide), LPARAM(&mut all as *mut bool as isize));
+        HIDDEN_FROM_CAPTURE.store(all, Ordering::Relaxed);
+    }
     #[cfg(target_os = "macos")]
     unsafe {
         use objc2::runtime::AnyObject;

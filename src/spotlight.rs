@@ -96,6 +96,23 @@ pub fn around(area: Rect, holes: &[Rect]) -> Vec<Rect> {
     out
 }
 
+/// How long marks stay when the agent doesn't say: `plain` seconds, unless there are spotlights.
+/// Ones with a list stay until the user closes the card; ones without can't be closed.
+pub fn default_secs(marks: &[Mark], plain: f64) -> f64 {
+    let mut spots = marks.iter().filter(|m| m.kind == KIND).peekable();
+    match (spots.peek().is_some(), spots.any(|m| !m.text.is_empty())) {
+        (false, _) => plain,
+        (true, true) => 600.0,
+        (true, false) => 20.0,
+    }
+}
+
+/// The longest marks may stay. Spotlights the user has no card to close get a minute.
+pub fn max_secs(marks: &[Mark]) -> f64 {
+    let mut spots = marks.iter().filter(|m| m.kind == KIND).peekable();
+    if spots.peek().is_some() && spots.all(|m| m.text.is_empty()) { 60.0 } else { 600.0 }
+}
+
 pub struct Spot {
     pub rect: Rect,
     pub color: [u8; 3],
@@ -105,17 +122,20 @@ pub struct Spot {
 }
 
 /// Dims `area` around the spots and outlines them. `keep` is never dimmed (portal's bar).
-pub fn paint(painter: &egui::Painter, area: Rect, spots: &[Spot], keep: Rect) {
+/// With `dim` off, only the outlines are drawn.
+pub fn paint(painter: &egui::Painter, area: Rect, spots: &[Spot], keep: Rect, dim: bool) {
     let Some(alpha) = spots.iter().map(|s| s.alpha).reduce(f32::max) else { return };
     let boxes: Vec<Rect> = spots.iter().map(|s| s.rect.expand(ROOM).intersect(area.shrink(2.0))).collect();
     // One mesh: separate see-through rectangles would show seams where they meet.
     let mut mesh = egui::Mesh::default();
     let mut holes = boxes.clone();
     holes.push(keep);
-    for r in around(area, &holes) {
-        mesh.add_colored_rect(r, Color32::BLACK.gamma_multiply(DIM * alpha));
+    if dim {
+        for r in around(area, &holes) {
+            mesh.add_colored_rect(r, Color32::BLACK.gamma_multiply(DIM * alpha));
+        }
+        painter.add(mesh);
     }
-    painter.add(mesh);
     for (s, r) in spots.iter().zip(&boxes).filter(|(_, r)| r.is_positive()) {
         painter.rect_stroke(*r, 5.0, Stroke::new(3.5, rgb(s.color).gamma_multiply(s.alpha)), StrokeKind::Middle);
     }
@@ -200,5 +220,37 @@ mod tests {
             assert_eq!(ink(c), [16, 17, 20]);
         }
         assert_eq!(ink([120, 0, 0]), [255, 255, 255]);
+    }
+
+    #[test]
+    fn spotlights_nobody_can_close_dont_stay_long() {
+        let p = |v| crate::annotate::parse_as(&v, KIND).unwrap();
+        let (words, none, arrow) = (p(json!([{"w": 9, "h": 9}, {"w": 9, "h": 9, "text": "a"}])), p(json!([{"w": 9, "h": 9}])), p(json!([{"type": "arrow"}])));
+        assert_eq!([&words, &none, &arrow].map(|m| (default_secs(m, 8.0), max_secs(m))), [(600.0, 600.0), (20.0, 60.0), (8.0, 600.0)]);
+    }
+
+    #[test]
+    fn a_spotlight_off_the_left_or_top_keeps_only_whats_on_the_picture() {
+        let m = &crate::annotate::parse_as(&json!([{"x": -30, "y": -5, "w": 60, "h": 50}]), KIND).unwrap()[0];
+        assert_eq!((m.x, m.y, m.w, m.h), (0.0, 0.0, 30.0, 45.0));
+        assert!(crate::annotate::parse_as(&json!([{"x": -30, "y": 5, "w": 20, "h": 50}]), KIND).is_err());
+    }
+
+    #[test]
+    fn the_bar_is_never_dimmed_and_dimming_can_be_off() {
+        let (area, bar) = (r(0.0, 0.0, 400.0, 300.0), r(150.0, 5.0, 100.0, 30.0));
+        let spot = [Spot { rect: r(50.0, 100.0, 80.0, 60.0), color: PALETTE[0], n: 0, alpha: 1.0 }];
+        let dimmed = |dim: bool, at: Pos2| {
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(Default::default(), |ui| paint(ui.painter(), area, &spot, bar, dim));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| match &s.shape {
+                egui::Shape::Mesh(m) => m.vertices.chunks(4).any(|v| Rect::from_points(&v.iter().map(|v| v.pos).collect::<Vec<_>>()).contains(at)),
+                _ => false,
+            })
+        };
+        assert!(dimmed(true, Pos2::new(300.0, 200.0)));
+        assert!(!dimmed(true, bar.center()) && !dimmed(true, spot[0].rect.center()));
+        assert!(!dimmed(false, Pos2::new(300.0, 200.0)));
     }
 }
