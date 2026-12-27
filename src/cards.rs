@@ -465,8 +465,8 @@ fn draw(ui: &mut egui::Ui, sh: &Shared, t: &Theme, pass: &Pass) {
         }
         drop(guard);
         if close {
-            // The list explains the spotlights, so they go together.
-            sh.overlay.lock().unwrap().markers.retain(|m| m.kind != crate::spotlight::KIND);
+            // The list explains the spotlights and the marks sent with them, so they go together.
+            sh.overlay.lock().unwrap().markers.retain(|m| !m.with_spots);
         }
         if let Some(e) = event {
             sh.push_input("checklist", e, None);
@@ -780,18 +780,18 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_list_removes_the_spotlights_and_leaves_other_marks() {
+    fn closing_the_list_removes_the_spotlights_and_what_came_with_them() {
         let sh = Shared::new(0, Default::default());
         let item = |n| crate::spotlight::Item { n, color: [76, 155, 255], category: "Changed".into(), text: "It moved".into() };
         sh.cards.lock().unwrap().legend = Some(Legend { title: "Tour".into(), items: vec![item(1), item(2)], until: None });
         let now = Instant::now();
-        for kind in ["spotlight", "arrow", "spotlight"] {
-            sh.overlay.lock().unwrap().markers.push(crate::state::Marker { kind: kind.into(), fx: 0.0, fy: 0.0, fw: 0.1, fh: 0.1, fx2: 0.0, fy2: 0.0, label: String::new(), color: None, n: 0, born: now, until: now + std::time::Duration::from_secs(60) });
+        for (kind, with_spots) in [("spotlight", true), ("arrow", true), ("circle", false), ("spotlight", true)] {
+            sh.overlay.lock().unwrap().markers.push(crate::state::Marker { kind: kind.into(), fx: 0.0, fy: 0.0, fw: 0.1, fh: 0.1, fx2: 0.0, fy2: 0.0, label: String::new(), color: None, n: 0, with_spots, born: now, until: now + std::time::Duration::from_secs(60) });
         }
         let x = egui::pos2(EDGE + W - 24.0, EDGE + HEADER / 2.0);
         drive(&sh, vec![vec![], vec![egui::Event::PointerMoved(x)], vec![press(x, true)], vec![press(x, false)]]);
         assert!(sh.cards.lock().unwrap().legend.is_none());
         let left: Vec<String> = sh.overlay.lock().unwrap().markers.iter().map(|m| m.kind.clone()).collect();
-        assert_eq!(left, ["arrow"]);
+        assert_eq!(left, ["circle"], "only the mark drawn on its own stays");
     }
 }

@@ -1038,7 +1038,10 @@ impl eframe::App for App {
             n: m.n,
             alpha: fade(m),
         }).collect();
-        spotlight::paint(&painter, cap, &spots);
+        // Never over portal's own panel or a question waiting for the user, and not over the pill.
+        if watching && self.panel.open.is_none() && pending.is_none() {
+            spotlight::paint(&painter, cap, &spots, bar);
+        }
         for m in &markers {
             if m.born > now {
                 animating = true;

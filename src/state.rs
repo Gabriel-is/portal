@@ -65,6 +65,8 @@ pub struct Marker {
     pub color: Option<[u8; 3]>,
     /// A spotlight's number; 0 for none.
     pub n: u32,
+    /// Sent together with spotlights, so it goes when they go.
+    pub with_spots: bool,
     /// When it appeared, for the stroke-in and fade.
     pub born: Instant,
     pub until: Instant,

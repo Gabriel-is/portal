@@ -110,6 +110,32 @@ fn label_size(fonts: &[FontRef], scale: PxScale, text: &str) -> (u32, u32) {
     })
 }
 
+/// Breaks text into lines no wider than `max`, between words (or inside one that's too long).
+fn wrap(fonts: &[FontRef], scale: PxScale, text: &str, max: u32) -> Vec<String> {
+    let fits = |s: &str| label_size(fonts, scale, s).0 <= max;
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let line = lines.last_mut().unwrap();
+        let joined = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+        if fits(&joined) {
+            *line = joined;
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(String::new());
+        }
+        for c in word.chars() {
+            let line = lines.last_mut().unwrap();
+            if !line.is_empty() && !fits(&format!("{line}{c}")) {
+                lines.push(c.to_string());
+            } else {
+                line.push(c);
+            }
+        }
+    }
+    lines
+}
+
 fn draw_label(img: &mut RgbaImage, color: Rgba<u8>, x: i32, y: i32, scale: PxScale, fonts: &[FontRef], text: &str) {
     let mut x = x;
     for (f, s) in runs(fonts, text) {
@@ -223,14 +249,26 @@ pub fn render(img: &mut RgbaImage, marks: &[Mark]) {
         }
         // Labels: "text" marks, and any mark that carries text.
         if !fonts.is_empty() && !m.text.is_empty() {
-            let (tw, th) = label_size(&fonts, scale, &m.text);
-            let (lx, ly) = if m.kind == "text" { (x as i32, y as i32) } else { (x as i32, (y as i32 - th as i32 - 12).max(0)) };
             // A neutral chip with a dot in the mark's colour reads on any background.
-            let lx = lx + if badge > 0 { badge + 10 } else { 0 };
             let dot = (scale.y * 0.2) as i32;
-            draw_filled_rect_mut(img, Rect::at(lx - 6, ly - 4).of_size(tw + 18 + 2 * dot as u32, th + 10), Rgba([35, 35, 38, 255]));
-            draw_filled_circle_mut(img, (lx + dot, ly + th as i32 / 2 + 1), dot, m.color);
-            draw_label(img, Rgba([240, 240, 242, 255]), lx + 2 * dot + 6, ly, scale, &fonts, &m.text);
+            let side = 18 + 2 * dot;
+            let text = if m.kind == crate::spotlight::KIND { m.text.replace("**", "") } else { m.text.clone() };
+            // Long text wraps at under half the image.
+            let lines = wrap(&fonts, scale, &text, (iw * 0.45) as u32);
+            let tw = lines.iter().map(|l| label_size(&fonts, scale, l).0).max().unwrap_or(0) as i32;
+            let step = (scale.y * 1.15) as i32;
+            let th = if lines.len() > 1 { step * lines.len() as i32 } else { label_size(&fonts, scale, &text).1 as i32 };
+            let lx = x as i32 + if badge > 0 { badge + 10 } else { 0 };
+            let lx = lx.min(iw as i32 - tw - side).max(6);
+            let ly = if m.kind == "text" { y as i32 } else { y as i32 - th - 12 };
+            // Pushed back over the number by the edge: go above it.
+            let ly = if badge > 0 && lx < x as i32 + badge { ly - badge } else { ly };
+            let ly = ly.min(ih as i32 - th - 8).max(4);
+            draw_filled_rect_mut(img, Rect::at(lx - 6, ly - 4).of_size((tw + side) as u32, (th + 10) as u32), Rgba([35, 35, 38, 255]));
+            draw_filled_circle_mut(img, (lx + dot, ly + step / 2), dot, m.color);
+            for (i, l) in lines.iter().enumerate() {
+                draw_label(img, Rgba([240, 240, 242, 255]), lx + 2 * dot + 6, ly + step * i as i32, scale, &fonts, l);
+            }
         }
     }
 }
@@ -307,5 +345,33 @@ mod tests {
         ])).unwrap();
         super::render(&mut img, &marks);
     }
-}
 
+    #[test]
+    fn long_labels_wrap_and_stay_on_the_image() {
+        let fonts: Vec<ab_glyph::FontRef> = super::font_bytes().iter().map(|b| ab_glyph::FontRef::try_from_slice(b).unwrap()).collect();
+        let scale = ab_glyph::PxScale::from(20.0);
+        let text = format!("several words that need more than one line {}", "x".repeat(60));
+        let lines = super::wrap(&fonts, scale, &text, 200);
+        assert!(lines.len() > 2);
+        assert!(lines.iter().all(|l| super::label_size(&fonts, scale, l).0 <= 200), "{lines:?}");
+        assert_eq!(lines.concat().replace(' ', ""), text.replace(' ', ""), "nothing is lost");
+        // Drawn at the far corner, the chip still ends inside the image.
+        let mut img = image::RgbaImage::from_pixel(600, 400, image::Rgba([200, 200, 200, 255]));
+        super::render(&mut img, &super::parse(&serde_json::json!([{"type": "text", "x": 590, "y": 390, "text": "a label at the very corner of the picture"}])).unwrap());
+        let chip: Vec<(u32, u32)> = img.enumerate_pixels().filter(|(_, _, p)| p.0 == [35, 35, 38, 255]).map(|(x, y, _)| (x, y)).collect();
+        assert!(!chip.is_empty() && chip.iter().all(|(x, y)| *x < 598 && *y < 399));
+    }
+
+    #[test]
+    fn a_label_pushed_back_from_the_edge_doesnt_cover_the_number() {
+        let mut img = image::RgbaImage::from_pixel(1000, 600, image::Rgba([200, 200, 200, 255]));
+        super::render(&mut img, &super::parse(&serde_json::json!([
+            {"type": "spotlight", "x": 50, "y": 300, "w": 100, "h": 100},
+            {"type": "spotlight", "x": 700, "y": 300, "w": 250, "h": 160, "color": "#FFD60A", "text": "New here, and near the right edge of the picture"}
+        ])).unwrap());
+        // Just inside the top of the number's circle.
+        for dy in 14..19 {
+            assert_eq!(*img.get_pixel(700, 300 - dy), image::Rgba([0xFF, 0xD6, 0x0A, 255]), "{dy} above the centre");
+        }
+    }
+}

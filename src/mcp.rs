@@ -311,7 +311,8 @@ fn tools() -> Value {
                 "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"},
                 "x2": {"type": "number", "description": "arrow end"}, "y2": {"type": "number"},
                 "text": {"type": "string", "description": "label; for number, the digit (default its order)"},
-                "color": {"type": "string", "description": "#RRGGBB, default red"}}, "required": ["type", "x", "y"]}},
+                "category": {"type": "string", "description": "spotlight: groups and colours it"},
+                "color": {"type": "string", "description": "#RRGGBB. Default red; leave out for spotlights to colour by category"}}, "required": ["type", "x", "y"]}},
             "show": {"type": "boolean"}, "seconds": {"type": "number"}}, "required": ["marks"]}},
         {"name": "draw", "description": "Draw marks on the user's screen right now, over the frame, and return at once (nothing is saved). Coordinates are pixels of the image look returned. To point things out, use spotlight, the default: it outlines each thing and dims the rest. Send several in one call to show them together: they're numbered in the order given and coloured by category, and a card beside the frame lists each number with its text, so you and the user can say \"number 2\". New spotlights replace the last ones. The other types add arrows, labels and so on. clear_overlay removes everything.",
          "inputSchema": {"type": "object", "properties": {
@@ -323,7 +324,7 @@ fn tools() -> Value {
                 "category": {"type": "string", "description": "spotlight: groups and colours it, e.g. \"Changed\", \"New\", \"Broken\""},
                 "color": {"type": "string", "description": "#RRGGBB. Leave out for spotlights to colour by category; others default to red"}}, "required": ["x", "y"]}},
             "title": {"type": "string", "description": "Heading for the card's list."},
-            "seconds": {"type": "number", "description": "How long they stay, max 600. Default: spotlights with text stay until the user closes the card (10 minutes at most), spotlights without text 20, others 8."}}, "required": ["marks"]}},
+            "seconds": {"type": "number", "description": "How long they stay, max 600. Default: spotlights with text, and marks sent with them, stay until the user closes the card (10 minutes at most); spotlights without text 20; other marks on their own 8."}}, "required": ["marks"]}},
         {"name": "next_input", "description": "For orchestrators: block until the user does something portal reports (a screenshot, a checklist tick), then return it with the machine and focused app. Pass since (the last id you saw) to not miss events between calls.",
          "inputSchema": {"type": "object", "properties": {
             "timeout_seconds": {"type": "number", "description": "Default 25, max 50 (stays under client timeouts). On timeout returns {events: [], next_since}; call again in a loop."},
@@ -752,6 +753,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
                 label: arg(args, "label", "").chars().take(80).collect(),
                 color: None,
                 n: 0,
+                with_spots: false,
                 born: now,
                 until: now + Duration::from_secs_f64(secs),
             });
@@ -1099,9 +1101,12 @@ mod http_tests {
         let draw = |v: Value| show_marks(&sh, &crate::annotate::parse_as(&v, crate::spotlight::KIND).unwrap(), 100.0, 100.0, 60.0, "Tour");
         draw(json!([{"x": 1, "y": 1, "w": 9, "h": 9, "text": "a"}, {"x": 1, "y": 1, "w": 9, "h": 9, "text": "b"}, {"type": "arrow", "x": 1, "y": 1}]));
         assert_eq!(sh.overlay.lock().unwrap().markers.len(), 3);
+        draw(json!([{"type": "circle", "x": 1, "y": 1, "w": 5, "h": 5}]));
+        assert_eq!(sh.overlay.lock().unwrap().markers.len(), 4, "other marks add to the spotlights");
+        assert!(sh.cards.lock().unwrap().legend.is_some());
         assert_eq!(sh.cards.lock().unwrap().legend.as_ref().unwrap().items.len(), 2);
         draw(json!([{"x": 1, "y": 1, "w": 9, "h": 9}]));
-        assert_eq!(sh.overlay.lock().unwrap().markers.len(), 2, "the arrow stays");
+        assert_eq!(sh.overlay.lock().unwrap().markers.iter().map(|m| m.kind.clone()).collect::<Vec<_>>(), ["circle", "spotlight"], "the arrow goes with the spotlights it came with");
         assert!(sh.cards.lock().unwrap().legend.is_none(), "no words, no list");
     }
 }
@@ -1124,7 +1129,7 @@ fn show_marks(shared: &Shared, marks: &[crate::annotate::Mark], w: f32, h: f32, 
     }
     let mut ov = shared.overlay.lock().unwrap();
     if spots {
-        ov.markers.retain(|m| m.kind != crate::spotlight::KIND);
+        ov.markers.retain(|m| !m.with_spots);
     }
     for (i, m) in marks.iter().enumerate() {
         ov.markers.push(Marker {
@@ -1138,6 +1143,7 @@ fn show_marks(shared: &Shared, marks: &[crate::annotate::Mark], w: f32, h: f32, 
             label: m.text.clone(),
             color: Some([m.color[0], m.color[1], m.color[2]]),
             n: m.n,
+            with_spots: spots,
             // Stagger a little so several marks read as a sequence.
             born: now + Duration::from_millis(i as u64 * 120),
             until,

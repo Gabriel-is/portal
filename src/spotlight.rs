@@ -104,13 +104,15 @@ pub struct Spot {
     pub alpha: f32,
 }
 
-/// Dims `area` around the spots and outlines them.
-pub fn paint(painter: &egui::Painter, area: Rect, spots: &[Spot]) {
+/// Dims `area` around the spots and outlines them. `keep` is never dimmed (portal's bar).
+pub fn paint(painter: &egui::Painter, area: Rect, spots: &[Spot], keep: Rect) {
     let Some(alpha) = spots.iter().map(|s| s.alpha).reduce(f32::max) else { return };
     let boxes: Vec<Rect> = spots.iter().map(|s| s.rect.expand(ROOM).intersect(area.shrink(2.0))).collect();
     // One mesh: separate see-through rectangles would show seams where they meet.
     let mut mesh = egui::Mesh::default();
-    for r in around(area, &boxes) {
+    let mut holes = boxes.clone();
+    holes.push(keep);
+    for r in around(area, &holes) {
         mesh.add_colored_rect(r, Color32::BLACK.gamma_multiply(DIM * alpha));
     }
     painter.add(mesh);
