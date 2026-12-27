@@ -175,6 +175,19 @@ def main():
     call("clear_overlay")
     check("clear_overlay removes the marks", status()["marks_on_screen"] == 0, status()["marks_on_screen"])
 
+    # Spotlights: numbered, with a matching list in the card; a new set replaces the last
+    spot = lambda x, c, t: {"x": x, "y": 40, "w": 120, "h": 60, "category": c, "text": t}
+    t, _ = call("draw", {"title": "Tour", "marks": [spot(20, "Changed", "One"), spot(200, "New", "Two"), spot(400, "Changed", "Three")]})
+    check("spotlights are the default mark", "drawing 3 mark" in t and status()["marks_on_screen"] == 3, t[:80])
+    check("spotlights bring up their list", wait_until(lambda: status()["card"] is not None, 3), status()["card"])
+    call("draw", {"marks": [{"x": 20, "y": 40, "w": 120, "h": 60}]})
+    check("new spotlights replace the last ones", status()["marks_on_screen"] == 1, status()["marks_on_screen"])
+    check("spotlights without text show no list", wait_until(lambda: status()["card"] is None, 3), status()["card"])
+    t, _ = call("draw", {"marks": [{"x": 20, "y": 40}]})
+    check("a spotlight without a size is refused", "needs w and h" in t, t[:80])
+    call("clear_overlay")
+
+
     # Annotate: a copy of the frame with marks is saved in the user's screenshot folder,
     # labels with arrows included; only portal screenshots can be a source.
     def saved(t):

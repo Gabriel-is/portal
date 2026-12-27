@@ -16,6 +16,7 @@ mod privacy;
 mod rex;
 mod sentlog;
 mod snip;
+mod spotlight;
 mod menubar;
 mod cards;
 mod picker;
@@ -1026,6 +1027,18 @@ impl eframe::App for App {
         let mut animating = false;
         let mut numbers = 0;
         let at = |fx: f32, fy: f32| Pos2::new(cap.min.x + fx * cap.width(), cap.min.y + fy * cap.height());
+        let fade = |m: &state::Marker| {
+            let (age, left) = (now.saturating_duration_since(m.born).as_secs_f32(), m.until.saturating_duration_since(now).as_secs_f32());
+            (age / 0.15).min(1.0) * (left / 0.8).min(1.0)
+        };
+        // Spotlights first, so other marks land on top of the dimming.
+        let spots: Vec<spotlight::Spot> = markers.iter().filter(|m| m.kind == spotlight::KIND).map(|m| spotlight::Spot {
+            rect: Rect::from_min_size(at(m.fx, m.fy), Vec2::new(m.fw * cap.width(), m.fh * cap.height())),
+            color: m.color.unwrap_or([255, 214, 10]),
+            n: m.n,
+            alpha: fade(m),
+        }).collect();
+        spotlight::paint(&painter, cap, &spots);
         for m in &markers {
             if m.born > now {
                 animating = true;
@@ -1033,10 +1046,13 @@ impl eframe::App for App {
             }
             let age: f32 = now.saturating_duration_since(m.born).as_secs_f32();
             let left = m.until.saturating_duration_since(now).as_secs_f32();
-            let alpha = (age / 0.15).min(1.0) * (left / 0.8).min(1.0);
+            let alpha = fade(m);
             let p: f32 = 1.0 - (1.0 - (age / 0.45).min(1.0)).powi(3); // ease-out
             if age < 0.45 || left < 0.8 {
                 animating = true;
+            }
+            if m.kind == spotlight::KIND {
+                continue;
             }
             let base = m.color.map(|c| Color32::from_rgb(c[0], c[1], c[2])).unwrap_or(t.agent);
             let col = base.gamma_multiply(alpha);
@@ -1100,7 +1116,7 @@ impl eframe::App for App {
                     let txt = if m.label.is_empty() { numbers.to_string() } else { m.label.clone() };
                     let rad = 13.0 * (0.6 + 0.4 * p);
                     painter.circle_filled(p0, rad, col);
-                    painter.text(p0, Align2::CENTER_CENTER, txt, FontId::proportional(14.0), Color32::WHITE.gamma_multiply(alpha));
+                    painter.text(p0, Align2::CENTER_CENTER, txt, FontId::proportional(14.0), spotlight::rgb(spotlight::ink([base.r(), base.g(), base.b()])).gamma_multiply(alpha));
                     continue;
                 }
                 "text" => {
@@ -1113,9 +1129,12 @@ impl eframe::App for App {
                 }
             }
             if !m.label.is_empty() {
-                let galley = painter.layout_no_wrap(m.label.clone(), FontId::proportional(14.0), Color32::BLACK.gamma_multiply(alpha));
-                painter.rect_filled(Rect::from_min_size(label_at, galley.size()).expand(4.0), 4.0, col);
-                painter.galley(label_at, galley, Color32::BLACK.gamma_multiply(alpha));
+                // A neutral chip with a dot in the mark's colour reads on any background.
+                let galley = painter.layout_no_wrap(m.label.clone(), FontId::proportional(14.0), t.text.gamma_multiply(alpha));
+                let chip = Rect::from_min_size(label_at, galley.size() + Vec2::new(14.0, 0.0)).expand2(Vec2::new(8.0, 4.0));
+                painter.rect(chip, 7.0, t.panel.gamma_multiply(0.95 * alpha), Stroke::new(1.0, t.track_edge.gamma_multiply(alpha)), egui::StrokeKind::Inside);
+                painter.circle_filled(Pos2::new(label_at.x + 4.0, chip.center().y), 4.0, col);
+                painter.galley(label_at + Vec2::new(14.0, 0.0), galley, t.text.gamma_multiply(alpha));
             }
         }
         if animating {
