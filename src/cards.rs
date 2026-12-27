@@ -30,6 +30,8 @@ pub struct View {
     /// Sizes the user chose. The height is forgotten when the card closes.
     user_w: Option<f32>,
     user_h: Option<f32>,
+    /// How far from the card's corner the user grabbed a resize handle.
+    grab: egui::Vec2,
     /// Height that fits everything, measured from the last time it was drawn.
     fit_h: Option<f32>,
     /// Height on screen now, easing towards the target.
@@ -353,10 +355,14 @@ fn draw(ui: &mut egui::Ui, sh: &Shared, t: &Theme, pass: &Pass) {
             cards.view.user_w = None;
             cards.view.user_h = None;
         } else if r.dragged() {
-            // The top left corner stays put, so the pointer gives the new size directly.
+            // The top left corner stays put, so the pointer gives the new size, less where
+            // on the handle it was grabbed.
+            if r.drag_started() {
+                cards.view.grab = ui.input(|i| i.pointer.press_origin()).map(|o| o - card.max).unwrap_or_default();
+            }
             if let Some(at) = r.interact_pointer_pos() {
-                if dx { size.x = at.x - card.min.x; }
-                if dy { size.y = at.y - card.min.y; }
+                if dx { size.x = at.x - cards.view.grab.x - card.min.x; }
+                if dy { size.y = at.y - cards.view.grab.y - card.min.y; }
                 resized = (dx, dy);
             }
         }
@@ -526,9 +532,11 @@ mod tests {
             let (w, h) = { let v = &sh.cards.lock().unwrap().view; (v.user_w.unwrap_or(W), if v.h > 0.0 { v.h } else { 200.0 }) };
             let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w + 2.0 * EDGE, h + 2.0 * EDGE));
             let input = egui::RawInput { screen_rect: Some(screen_rect), events, ..Default::default() };
-            let _ = ctx.run_ui(input, |ui| {
+            let mut out = ctx.run_ui(input, |ui| {
                 draw(ui, sh, &crate::theme::DARK, &Pass { live: true, alpha: 1.0, pos: (0.0, 0.0), frame: (0.0, 0.0), screen: (1440.0, 900.0) });
             });
+            // Nothing paints here; debug builds insist that's said out loud.
+            out.textures_delta.clear();
             let v = &mut sh.cards.lock().unwrap().view;
             v.h = v.target_h(900.0);
         }
@@ -567,9 +575,9 @@ mod tests {
         drive(&sh, vec![vec![], vec![egui::Event::PointerMoved(grip)], vec![press(grip, true)], vec![egui::Event::PointerMoved(to)], vec![press(to, false)]]);
         {
             let v = &sh.cards.lock().unwrap().view;
-            assert_eq!((v.user_w, v.user_h), (Some(W + 100.0), Some(h + 150.0)));
+            assert_eq!((v.user_w, v.user_h), (Some(W + 102.0), Some(h + 152.0)));
         }
-        let grip = egui::pos2(EDGE + W + 98.0, EDGE + h + 148.0);
+        let grip = egui::pos2(EDGE + W + 100.0, EDGE + h + 150.0);
         drive(&sh, vec![vec![], vec![egui::Event::PointerMoved(grip)], vec![press(grip, true), press(grip, false)], vec![press(grip, true), press(grip, false)], vec![]]);
         let v = &sh.cards.lock().unwrap().view;
         assert_eq!((v.user_w, v.user_h), (None, None));
@@ -583,6 +591,8 @@ mod tests {
         let c = sh.cards.lock().unwrap();
         assert!(c.note.is_none());
         assert!(c.view.moved.is_none(), "pressing × must not start a move");
+        drop(c);
+        assert!(sh.inputs.lock().unwrap().iter().any(|e| e.kind == "checklist" && e.text == "closed the card"));
     }
 
     #[test]
@@ -618,7 +628,8 @@ mod tests {
         let tops = std::cell::RefCell::new(vec![]);
         let pass = |events: Vec<egui::Event>| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(W + 32.0, 400.0))), events, ..Default::default() };
-            let out = ctx.run_ui(input, |ui| draw(ui, &sh, &crate::theme::DARK, &Pass { live: true, alpha: 1.0, pos: (0.0, 0.0), frame: (0.0, 0.0), screen: (1440.0, 900.0) }));
+            let mut out = ctx.run_ui(input, |ui| draw(ui, &sh, &crate::theme::DARK, &Pass { live: true, alpha: 1.0, pos: (0.0, 0.0), frame: (0.0, 0.0), screen: (1440.0, 900.0) }));
+            out.textures_delta.clear();
             // Highest text drawn, header aside: above the body once it's scrolled.
             let top = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == "first" || t.galley.text() == "second").then_some(t.pos.y) } else { None }).fold(f32::MAX, f32::min);
             tops.borrow_mut().push(top);
@@ -633,5 +644,29 @@ mod tests {
         sh.cards.lock().unwrap().note.as_mut().unwrap().text = "second\n\n".repeat(100);
         for _ in 0..3 { pass(vec![]); }
         assert_eq!(*tops.borrow().last().unwrap(), start);
+    }
+
+    #[test]
+    fn a_closed_card_fades_out_and_a_new_note_brings_it_back() {
+        let sh = with_note("Hello");
+        let ctx = egui::Context::default();
+        let pass = || {
+            let mut out = ctx.run_ui(Default::default(), |ui| show(ui.ctx(), &sh, &crate::theme::DARK));
+            out.textures_delta.clear();
+        };
+        let view = |f: &dyn Fn(&mut View) -> bool| f(&mut sh.cards.lock().unwrap().view);
+        for _ in 0..3 { pass(); }
+        assert!(view(&|v| v.size().is_some()));
+        sh.cards.lock().unwrap().note = None;
+        pass();
+        assert!(view(&|v| v.closing.is_some() && v.last.is_some() && v.size().is_none()), "still fading out");
+        sh.cards.lock().unwrap().note = Some(Note { text: "Again".into(), ..Default::default() });
+        pass();
+        assert!(view(&|v| v.closing.is_none() && v.size().is_some()), "a new note brings it back");
+        sh.cards.lock().unwrap().note = None;
+        pass();
+        std::thread::sleep(std::time::Duration::from_secs_f32(FADE + 0.05));
+        pass();
+        assert!(view(&|v| v.last.is_none() && v.opened.is_none()), "gone after the fade");
     }
 }

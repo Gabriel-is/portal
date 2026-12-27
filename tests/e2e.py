@@ -109,7 +109,7 @@ def main():
 
     # --- run 2: the main round, frame in the middle of the screen
     place(300.0, 300.0, 900.0, 600.0)
-    app = Portal(home, screen, speech, life=90)
+    app = Portal(home, screen, speech, life=100)
     wait_until(lambda: status()["region_points"] and status()["watching"], 8)
     s = status()
     r = s["region_points"] or {}
@@ -142,13 +142,21 @@ def main():
     # Note card: fits its text, stops at 60% of the screen, and is gone after clear_overlay
     def card(**a):
         call("show_note", a)
-        time.sleep(0.8)
-        return status()["card"] or {"w": 0, "h": 0}
+        # Wait for the card to finish easing to its height; a slow machine takes longer.
+        last, same, end = None, 0, time.time() + 8
+        while same < 3 and time.time() < end:
+            time.sleep(0.15)
+            now = status()["card"]
+            same = same + 1 if now and now == last else 0
+            last = now
+        return last or {"w": 0, "h": 0}
     short = card(text="Hi")
     longer = card(title="Tour 2 of 4", text="First.\n\n- **one**\n- two\n\nLast.", action="Next: click the pane")
     huge, huger = card(text="a\n\n" * 300), card(text="a\n\n" * 600)
     check("note card fits its text", 0 < short["h"] < longer["h"] < huge["h"], [short, longer, huge])
     check("a very long note stops growing and scrolls", huge["h"] == huger["h"], [huge, huger])
+    t, _ = call("show_note", {"text": " \n "})
+    check("a blank note is refused", "text is required" in t, t[:80])
     call("clear_overlay")
     check("clear_overlay closes the card", wait_until(lambda: status()["card"] is None, 3), status()["card"])
 

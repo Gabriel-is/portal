@@ -911,7 +911,7 @@ fn call(name: &str, args: &Value, shared: &Shared) -> Value {
         },
         "show_note" => {
             let body: String = arg(args, "text", "").chars().take(2000).collect();
-            if body.is_empty() {
+            if body.trim().is_empty() {
                 return fail("text is required");
             }
             let until = args.get("seconds").and_then(Value::as_f64).map(|s| Instant::now() + Duration::from_secs_f64(s.clamp(1.0, 3600.0)));
