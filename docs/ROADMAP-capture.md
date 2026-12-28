@@ -165,6 +165,25 @@ Phases: (1) manual hotkey recording + local transcript + `listen`; (2) auto-reco
 - Native frosted glass behind the panel (needs the NSVisualEffectView placed below the GL view), and possibly Liquid Glass on macOS 26+.
 - Licensing approach for a paid build, keeping the open-source core (e.g. paid signed builds + auto-updates, free source).
 
+## 5a. Silent updates (Gabe, 2026-12-27)
+
+Gabe: "I never have to do anything to update the Claude app, it's just automatic. Should be like that." Not urgent; after the current drawing work.
+
+**Today (`src/update.rs`, macOS and Windows; portal does not use Sparkle):** checks GitHub Releases at launch and once a day, then waits for a click. The click downloads the zip, checks it against the release's SHA-256, swaps the app and relaunches. The old copy comes back only if the swap itself fails.
+
+**What's missing:**
+1. **A stable macOS signature on public builds.** CI has no signing identity, so releases are signed ad hoc and every update can cost the user their Screen Recording permission. **This comes first:** silent updates without it would silently break capture.
+2. **A publisher signature on updates.** The checksum sits in the same release as the zip, so it catches a bad download but not a tampered release. With no click in between, that isn't enough. Sign the checksums with an Ed25519 key, build the public key into portal, and refuse anything unsigned or older. `ring`, already a dependency, can verify it.
+3. **Download in the background, apply at a quiet moment:** when portal quits, or when it's idle (not watching, listening, drawing or recording, no card or question on screen). Never interrupt.
+4. **Rollback.** Keep the previous version until the new one has started and stayed up; if it doesn't, put the old one back and skip that version.
+5. **A quiet indicator** in Settings and the menu bar: "Up to date", "Updating", "Updated to X". No pop-ups.
+6. **Privacy:** after an update portal comes back with watching and listening off, whatever was on before. The off switch for update checks stays.
+7. **Tests:** a local stand-in release server covering a good update, a bad checksum, a bad signature, an older version, a new version that won't start, and no update while busy. Then a real update on a Mac and on Windows.
+
+**Recommendation:** extend this updater instead of adding Sparkle. It already covers both systems with one code path and no new dependency, and GitHub Releases is the host, so there's no appcast to run.
+
+**One-time setup from Gabe (when this starts):** an Apple Developer ID certificate (paid membership; also needed for notarizing), and approval to store that certificate and the update signing key as GitHub Actions secrets.
+
 ## Known follow-ups from 0.3.0
 - Windows: never run on a real machine yet; CI builds it.
 - Updater: needs the GitHub repo created and a tagged release to test end to end.
