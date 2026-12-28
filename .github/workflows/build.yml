@@ -4,6 +4,10 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+# A new push to a pull request replaces its older build. Builds of main and tags always finish.
+concurrency:
+  group: build-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -11,32 +15,38 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          # Both Macs on one machine: GitHub often has no Mac free and cancels jobs that wait 15 minutes.
+          - { os: macos-latest, name: apple-darwin, targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+          - { os: windows-latest, name: x86_64-pc-windows-msvc, targets: x86_64-pc-windows-msvc }
+    name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "${{ matrix.target }}" }
-      - run: cargo build --release --target ${{ matrix.target }}
-      - name: bundle (macOS)
+        with: { targets: "${{ matrix.targets }}" }
+      - name: build and bundle (macOS)
         if: runner.os == 'macOS'
         run: |
-          scripts/bundle-macos.sh target/${{ matrix.target }}/release/portal target/Portal.app
-          scripts/dmg-macos.sh target/Portal.app target/portal-${{ matrix.target }}.dmg
-          cd target && zip -qry portal-${{ matrix.target }}.zip Portal.app
-      - name: package (Windows)
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --target "$t"
+            scripts/bundle-macos.sh "target/$t/release/portal" target/Portal.app
+            scripts/dmg-macos.sh target/Portal.app "target/portal-$t.dmg"
+            (cd target && zip -qry "portal-$t.zip" Portal.app)
+          done
+      - name: build and package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive target/${{ matrix.target }}/release/portal.exe target/portal-${{ matrix.target }}.zip
+        run: |
+          cargo build --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive target/x86_64-pc-windows-msvc/release/portal.exe target/portal-x86_64-pc-windows-msvc.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: portal-${{ matrix.target }}
+          name: portal-${{ matrix.name }}
           path: |
-            target/portal-${{ matrix.target }}.zip
-            target/portal-${{ matrix.target }}.dmg
-          if-no-files-found: ignore
+            target/portal-*.zip
+            target/portal-*.dmg
+          if-no-files-found: error
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
