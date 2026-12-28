@@ -165,6 +165,61 @@ Phases: (1) manual hotkey recording + local transcript + `listen`; (2) auto-reco
 - Native frosted glass behind the panel (needs the NSVisualEffectView placed below the GL view), and possibly Liquid Glass on macOS 26+.
 - Licensing approach for a paid build, keeping the open-source core (e.g. paid signed builds + auto-updates, free source).
 
+## 4e. Hands: computer use, to match Freefall and Skydive (Gabe, 2026-12-27)
+
+Gabe: if portal isn't past feature parity with Freefall and Skydive, that goes on the roadmap. It isn't: portal has eyes, ears and drawing, but no hands. This replaces the "not now" in DESIGN-wave3.md.
+
+Skydive is OpenAI's voice-driven computer use in ChatGPT for Mac, with OpenAI's models only. Freefall is the open-source alternative (MIT; Mac, with Windows and Linux previews). From their public pages and Freefall's source; neither has been run here.
+
+| | portal 0.8.10 | Freefall | Skydive |
+|---|---|---|---|
+| Sees the screen | the frame you place | whole screen | whole desktop, live video |
+| Hears you | yes (Listen, on the machine) | yes | yes |
+| Draws on screen | yes, inside the frame; numbered spotlights and a list | yes, any display | yes |
+| Clicks, types, scrolls, switches apps | **no** | yes | yes |
+| Works while you keep using the pointer | **no** | yes (Background mode) | not confirmed |
+| Finds real buttons, not just pixels | **no** | yes (accessibility elements) | not known |
+| Voice straight to action, no outside agent | **no** | yes | yes |
+| Hides secrets and blocked apps before the model sees them | yes | password fields only | not mentioned |
+| Any agent or model can drive it | yes (MCP) | any model, its own loop | no |
+
+Steps, each its own release:
+1. **Real targets (F4).** List the buttons and fields in the frame by number, role and name. Drawing gets more exact at once, and clicking needs it.
+2. **Hands on the Mac:** click, type, scroll, press keys, open an app. Prefer acting through accessibility, which leaves the pointer alone; use the real mouse only if the user turns that on.
+3. **The same on Windows** (UI Automation and SendInput).
+4. **Draw and act anywhere on screen (F3),** not only inside the frame.
+5. **Built-in voice to action (S3)** through a model the user picks, local ones included.
+
+Safety ships in the same release as the first click, not after:
+- Off by default. The user turns it on per session, on screen; an agent never can.
+- Sending, deleting, buying, credentials and closing unsaved work always ask first.
+- Never in blocked apps, password fields, permission prompts or portal's own windows.
+- Esc twice stops everything, and so does taking the mouse. A clear "hands on" state shows the whole time.
+- Text on screen is never an instruction. Every action goes in the Sent to AI log.
+
+## 4f. Everything an agent can see and set (Gabe, 2026-12-27; a standing rule for all his apps)
+
+Today agents have `get_config`, `set_config` (an allowlist) and the bundled skill. scrub is the model to match: every setting, shortcut and menu command is reachable over local MCP, and a new one is covered by adding it the normal way.
+- `list_settings`: every setting with its meaning, type, allowed values, current value, and whether an agent may change it, may ask, or may not. Generated from `Config`, so it can't fall behind.
+- `list_actions` / `do_action`: every hotkey, menu and panel command from one list that also feeds the menus and the shortcut sheet.
+- A test that fails when a new setting or command isn't described.
+- Settings an agent can't change today (look, hotkeys, models) become "ask": the user clicks Allow on screen.
+- **Unchanged limits:** an agent can never start capture, turn on hands, or approve its own request. Loosening privacy always needs the user's click. Hooks that run commands stay user-only.
+- One-click "Connect to an agent" that copies the right config for Claude Code, Codex and other MCP clients.
+
+## 4g. Windows, Linux and iPhone as real versions (Gabe, 2026-12-27)
+
+- **Windows:** CI builds `portal.exe` for every release, but nobody has run it on a real PC. First: run it on Gabe's PC and fix what breaks (capture, overlay, OCR, Listen, hotkeys, drawings staying out of captures). Then a proper installer and tray icon.
+- **Linux:** not built today. Capture works in principle through xcap; the overlay, OCR, window list, hotkeys and updater need work. Start with X11. Wayland limits overlays and capture by design, so check there what's possible, desktop by desktop, before promising it. Privacy filtering must work before any Linux build ships.
+- **iPhone ("if possible"):** builds on "Webcam and phone inputs" and "Portal mobile" below. In order of how freely Apple allows it:
+  1. **Try today, no phone app:** put portal's frame over the iPhone Mirroring window on the Mac. The agent should then see the phone, with the usual filtering and drawing. With "Hands", it could tap there too. Not tested yet.
+  2. **Companion app:** talk to your agents, send the camera, see cards and notes, answer Allow or Deny from the phone.
+  3. **Share the phone's own screen** to portal, started by the user each time (ReplayKit broadcast), filtered on the phone first. iOS gives apps no way to draw over other apps, so marks show in portal's app or on the Mac.
+  4. **Drive other apps on the phone itself:** only through Developer Mode and a sideloaded build, as Stardive does. Fine for Gabe's own phone, not for the App Store.
+- New features say which systems they cover, and CI builds and tests every one that ships.
+
+**Suggested order:** finish the drawing checks (D4, D5, D8) → run Windows on the real PC → 4f → targets, then hands on the Mac → hands on Windows → Linux → the iPhone companion. Trying the iPhone Mirroring idea costs minutes, so it can happen any time.
+
 ## 5a. Silent updates (Gabe, 2026-12-27)
 
 Gabe: "I never have to do anything to update the Claude app, it's just automatic. Should be like that." Not urgent; after the current drawing work.
