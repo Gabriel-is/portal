@@ -183,6 +183,8 @@ Skydive is OpenAI's voice-driven computer use in ChatGPT for Mac, with OpenAI's 
 | Hides secrets and blocked apps before the model sees them | yes | password fields only | not mentioned |
 | Any agent or model can drive it | yes (MCP) | any model, its own loop | no |
 
+**How it finds and picks things** (design: my2b `portal/agent-drivable-apps.md`). Use the best way in that an app offers: its own agent API, then the browser protocol (CDP) for Chromium and Electron apps, then scripting, then the accessibility tree, then today's screen reading. A small, cheap model picks each action from the numbered list; when it isn't sure, the user's agent decides. One redaction step sits in front of all of them, so text from a page or an accessibility tree is filtered exactly like the screen before any model sees it.
+
 Steps, each its own release:
 1. **Real targets (F4).** List the buttons and fields in the frame by number, role and name. Drawing gets more exact at once, and clicking needs it.
 2. **Hands on the Mac:** click, type, scroll, press keys, open an app. Prefer acting through accessibility, which leaves the pointer alone; use the real mouse only if the user turns that on.
@@ -199,13 +201,16 @@ Safety ships in the same release as the first click, not after:
 
 ## 4f. Everything an agent can see and set (Gabe, 2026-12-27; a standing rule for all his apps)
 
-Today agents have `get_config`, `set_config` (an allowlist) and the bundled skill. scrub is the model to match: every setting, shortcut and menu command is reachable over local MCP, and a new one is covered by adding it the normal way.
-- `list_settings`: every setting with its meaning, type, allowed values, current value, and whether an agent may change it, may ask, or may not. Generated from `Config`, so it can't fall behind.
-- `list_actions` / `do_action`: every hotkey, menu and panel command from one list that also feeds the menus and the shortcut sheet.
-- A test that fails when a new setting or command isn't described.
-- Settings an agent can't change today (look, hotkeys, models) become "ask": the user clicks Allow on screen.
-- **Unchanged limits:** an agent can never start capture, turn on hands, or approve its own request. Loosening privacy always needs the user's click. Hooks that run commands stay user-only.
-- One-click "Connect to an agent" that copies the right config for Claude Code, Codex and other MCP clients.
+**Portal adopts the shared `agent-surface` crate and doesn't write its own.** The trees project is building it, generalised from scrub: one list of commands and settings, a local API with a token, a generated MCP server and CLI, a permission level per command, settings and layout as data, and a change log saying who changed what. Until it's ready, portal keeps today's `get_config`, `set_config` (an allowlist) and bundled skill.
+
+What portal needs from it:
+- A **user-only** level besides read, change and destructive: listed so an agent knows it exists, refused if an agent calls it. Starting capture, turning on hands, answering an Allow request and adding command hooks are all user-only.
+- A level that depends on the **new value**, not only the setting: tightening privacy applies at once, loosening it waits for the user's click on screen.
+- The approval card stays portal's own, and nothing that arrives over the API can answer it.
+- Values pass through portal's redaction before they reach an agent or the change log.
+- Portal's existing MCP tools (`look`, `draw`, `listen` and the rest) keep their names, on the same server and token.
+
+Done when every setting and command is listed, a test fails if a new one isn't, and one click copies the config for Claude Code, Codex and other MCP clients.
 
 ## 4g. Windows, Linux and iPhone as real versions (Gabe, 2026-12-27)
 
@@ -218,7 +223,7 @@ Today agents have `get_config`, `set_config` (an allowlist) and the bundled skil
   4. **Drive other apps on the phone itself:** only through Developer Mode and a sideloaded build, as Stardive does. Fine for Gabe's own phone, not for the App Store.
 - New features say which systems they cover, and CI builds and tests every one that ships.
 
-**Suggested order:** finish the drawing checks (D4, D5, D8) → run Windows on the real PC → 4f → targets, then hands on the Mac → hands on Windows → Linux → the iPhone companion. Trying the iPhone Mirroring idea costs minutes, so it can happen any time.
+**Suggested order:** finish the drawing checks (D4, D5, D8) → run Windows on the real PC → targets, then hands on the Mac → hands on Windows → Linux → the iPhone companion. 4f goes in when the shared crate is ready. Trying the iPhone Mirroring idea costs minutes, so it can happen any time.
 
 ## 5a. Silent updates (Gabe, 2026-12-27)
 
