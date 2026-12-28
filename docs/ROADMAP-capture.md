@@ -165,6 +165,38 @@ Phases: (1) manual hotkey recording + local transcript + `listen`; (2) auto-reco
 - Native frosted glass behind the panel (needs the NSVisualEffectView placed below the GL view), and possibly Liquid Glass on macOS 26+.
 - Licensing approach for a paid build, keeping the open-source core (e.g. paid signed builds + auto-updates, free source).
 
+## 4d-2. Live video translation, with saved subtitles (Gabe, 2026-12-27; design only)
+
+Any video playing on screen, in any browser or player: portal hears it, translates it live, and shows subtitles over it. **Playing the same video again shows the saved subtitles at once, without translating again.**
+
+**Needs first:** system audio (section 4d). Listen hears only the microphone today, and only English.
+
+**How it works**
+- The user starts it for one video, from the frame or a hotkey. An agent can suggest it, never start it. The usual listening indicator shows the whole time.
+- Speech to text runs on the machine, with the source language detected. Subtitles run a few seconds behind the first time through.
+- **Target language is the user's choice.** Whisper translates only into English; any other target needs a translation model as well. Local by default. A cloud one is opt-in, says so on screen, and gets redacted text only, never audio.
+- Subtitles use the card's text style in a movable strip, kept out of captures like portal's other drawings.
+- If the video already has subtitles portal can get in the source language, translate those instead of the audio.
+
+**The cache**
+- **What's saved:** timecoded text only, with the language pair and the model used. Never audio or video.
+- **Recognising the same video,** best first: the page's video id or cleaned URL (tracking parameters and tokens removed); then an audio fingerprint, which also matches the same video on another site and shows where in it we are; title plus duration only as a hint to check, never as proof.
+- **Resumable:** saved in time ranges. Watching from the middle fills in that part, rewatching reuses it, and only the gaps are translated.
+- **Following the video:** pausing, seeking and speed changes must keep subtitles in step. Position comes from the browser or player when it can be read, otherwise from the fingerprint.
+- **Edits and ads:** a different cut, or an ad in the middle, must not shift the rest. Match by section, not by one offset for the whole video.
+- **Retention, configurable:** unused for 90 days or over 200 MB, oldest use goes first, sooner when the disk is nearly full. "Keep" pins one. "Clear all" and "Don't save" are one click.
+
+**Privacy**
+- This changes the README's promise that no transcripts are kept, so it's a separate opt-in that says what is saved and where, and the README changes with it.
+- Titles, addresses and subtitles show what someone watched. Private and incognito windows, blocked apps and calls are never saved. Files are readable only by the user, and "go dark" stops it at once.
+- Agents can't read the cache unless the user allows it, and then only through redaction.
+
+**Share, don't duplicate:** scrub already makes subtitles with whisper.cpp on the machine, in chunks, translates to English and shows both languages; `watch` transcribes and caches for summaries. Before building, agree on one shared piece for speech to text, translation and the subtitle cache format, so a video subtitled in scrub is ready in portal and the other way round. Portal's own part is hearing any video, recognising it, and the overlay.
+
+**Build order:** system audio → live subtitles in English → cache with URL and resume → fingerprint matching → other target languages.
+
+**For Gabe, when this starts:** which languages matter most, and whether 90 days and 200 MB are right.
+
 ## 4e. Hands: computer use, to match Freefall and Skydive (Gabe, 2026-12-27)
 
 Gabe: if portal isn't past feature parity with Freefall and Skydive, that goes on the roadmap. It isn't: portal has eyes, ears and drawing, but no hands. This replaces the "not now" in DESIGN-wave3.md.
